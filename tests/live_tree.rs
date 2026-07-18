@@ -172,3 +172,74 @@ fn parse_other_target_defs() {
         assert!(hooks.len() >= min_hooks, "{relative_path}: only {} hooks", hooks.len());
     }
 }
+
+#[test]
+fn parse_tm_texi_in() {
+    use gen_multi_target_gcc::extract::texi::parse_file;
+    let root = require_tree!();
+    let scan = parse_file(&root.join("gcc/doc/tm.texi.in")).unwrap();
+
+    // Pinned counts (drift tripwire, like the target.def pins).
+    // Note: `grep -c '^@defmac'` reports 547 because it also matches the 44
+    // `@defmacx` lines; the true split is 503 + 44 = 547 documented names.
+    let primary = scan.macros.iter().filter(|m| !m.is_continuation).count();
+    let continuation = scan.macros.iter().filter(|m| m.is_continuation).count();
+    assert_eq!(primary, 503, "@defmac count");
+    assert_eq!(continuation, 44, "@defmacx count");
+    assert_eq!(scan.macros.len(), 547, "total documented macro names");
+    assert_eq!(scan.hooks.len(), 532, "@hook count");
+
+    // Spot checks.
+    let units = scan.macros.iter().find(|m| m.name == "UNITS_PER_WORD").unwrap();
+    assert_eq!(units.node, "Storage Layout");
+    assert!(units.body.contains("storage units in a word"));
+
+    let first_pseudo = scan.macros.iter().find(|m| m.name == "FIRST_PSEUDO_REGISTER").unwrap();
+    assert_eq!(first_pseudo.node, "Register Basics");
+
+    assert!(scan.hooks.iter().any(|h| h == "TARGET_ASM_INTEGER"));
+
+    // Every macro name is a valid C identifier (a few documented entries are
+    // lowercase builtins like __builtin_saveregs); every hook is TARGET_*-ish.
+    for m in &scan.macros {
+        assert!(
+            !m.name.is_empty()
+                && m.name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                && !m.name.starts_with(|ch: char| ch.is_ascii_digit()),
+            "suspicious macro name {:?} at line {}",
+            m.name,
+            m.line
+        );
+    }
+    for hook in &scan.hooks {
+        assert!(hook.starts_with("TARGET"), "suspicious hook {hook}");
+    }
+}
+
+#[test]
+fn extract_config_gcc_for_prototype_targets() {
+    use gen_multi_target_gcc::extract::configgcc::extract;
+    let root = require_tree!();
+
+    let x86_64 = extract(&root, "x86_64-pc-linux-gnu").unwrap();
+    assert_eq!(x86_64.cpu_type, "i386");
+    assert_eq!(x86_64.md_file, "i386/i386.md");
+    assert!(x86_64.tm_file.iter().any(|header| header == "i386/i386.h"));
+    assert!(x86_64.tm_file.iter().any(|header| header == "i386/x86-64.h"));
+    assert!(!x86_64.extra_objs.is_empty());
+    assert_eq!(x86_64.extra_modes, "i386/i386-modes.def");
+
+    let aarch64 = extract(&root, "aarch64-unknown-linux-gnu").unwrap();
+    assert_eq!(aarch64.cpu_type, "aarch64");
+    assert_eq!(aarch64.md_file, "aarch64/aarch64.md");
+    assert!(aarch64.extra_objs.iter().any(|object| object == "aarch64-builtins.o"));
+    assert!(!aarch64.target_gtfiles.is_empty(), "aarch64 declares target_gtfiles");
+
+    let m68k = extract(&root, "m68k-unknown-linux-gnu").unwrap();
+    assert_eq!(m68k.cpu_type, "m68k");
+    assert_eq!(m68k.md_file, "m68k/m68k.md");
+    assert!(m68k.tm_file.iter().any(|header| header == "m68k/m68k.h"));
+
+    // An unknown triple must fail loudly, not silently produce garbage.
+    assert!(extract(&root, "not-a-real-triple").is_err());
+}
