@@ -1,0 +1,24 @@
+# Configuration for gen-multi-target-gcc.
+# Paths are resolved relative to this file unless absolute.
+
+[paths]
+gcc_directory = "../gcc"
+state_directory = "state"
+
+[git]
+branch = "multi-target"
+# Pinned base revision the series is generated against.
+# `rebase --onto <rev>` updates this.
+base_revision = "f8eeddb64139a05a3ba250350394159e3ecbd285"
+
+[targets]
+# First entry is the primary (configure-time default) target.
+enabled = [
+    "x86_64-pc-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "m68k-unknown-linux-gnu",
+]
+
+[tools]
+python3 = "python3"
+autoconf269 = "/opt/gcc-contrib-tools/bin/autoconf-2.69"

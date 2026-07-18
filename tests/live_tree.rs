@@ -1,0 +1,174 @@
+//! Tests against the live GCC tree. Skipped (with a note) when the tree is
+//! not at the expected location; set GMT_GCC_DIR to override.
+
+use std::path::PathBuf;
+
+use gen_multi_target_gcc::lexer::{balance, Context, Kind, Lexer};
+
+fn gcc_directory() -> Option<PathBuf> {
+    let directory = match std::env::var_os("GMT_GCC_DIR") {
+        Some(override_value) => PathBuf::from(override_value),
+        None => {
+            // gen-multi-target-gcc/ and gcc/ are siblings.
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent()?.join("gcc")
+        }
+    };
+    if directory.join("gcc/BASE-VER").is_file() { Some(directory) } else { None }
+}
+
+macro_rules! require_tree {
+    () => {
+        match gcc_directory() {
+            Some(directory) => directory,
+            None => {
+                eprintln!("skipping: GCC tree not found (set GMT_GCC_DIR)");
+                return;
+            }
+        }
+    };
+}
+
+#[test]
+fn lex_toplev_cc() {
+    let root = require_tree!();
+    let source = std::fs::read_to_string(root.join("gcc/toplev.cc")).unwrap();
+
+    // Whole-file balance outside comments/strings must be exact.
+    assert_eq!(balance(&source), (0, 0, 0), "toplev.cc paren/bracket/brace balance");
+
+    // Known identifiers must be found as code tokens.
+    let mut saw_target_reinit = false;
+    let mut saw_backend_init_target = false;
+    let mut include_count = 0usize;
+    for token in Lexer::new(&source) {
+        if token.kind == Kind::Ident {
+            match token.text(&source) {
+                "target_reinit" if token.context == Context::Code => saw_target_reinit = true,
+                "backend_init_target" if token.context == Context::Code => saw_backend_init_target = true,
+                "include" if token.context == Context::PreprocInclude => include_count += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_target_reinit, "target_reinit not found in toplev.cc");
+    assert!(saw_backend_init_target, "backend_init_target not found in toplev.cc");
+
+    // Cross-check the #include count against a textual count of lines that
+    // start a directive (the lexer must agree with this simple oracle).
+    let oracle = source
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("#include") || trimmed.starts_with("# include")
+        })
+        .count();
+    assert_eq!(include_count, oracle, "#include count mismatch vs line oracle");
+}
+
+#[test]
+fn lex_target_globals_cc() {
+    let root = require_tree!();
+    let source = std::fs::read_to_string(root.join("gcc/target-globals.cc")).unwrap();
+    assert_eq!(balance(&source), (0, 0, 0));
+    let identifiers: Vec<&str> = Lexer::new(&source)
+        .filter(|token| token.kind == Kind::Ident && token.context == Context::Code)
+        .map(|token| token.text(&source))
+        .collect();
+    assert!(identifiers.contains(&"save_target_globals"));
+    assert!(identifiers.contains(&"restore_target_globals"));
+}
+
+#[test]
+fn lex_i386_cc_macro_heavy() {
+    let root = require_tree!();
+    let source = std::fs::read_to_string(root.join("gcc/config/i386/i386.cc")).unwrap();
+
+    let tokens: Vec<_> = Lexer::new(&source).collect();
+    assert!(tokens.len() > 100_000, "suspiciously few tokens: {}", tokens.len());
+
+    // The port's final line defines targetm; the identifier must be visible
+    // as a code token (this is the anchor the series relies on).
+    let has_targetm_def = source.contains("struct gcc_target targetm = TARGET_INITIALIZER;");
+    assert!(has_targetm_def, "i386.cc targetm definition line not found");
+
+    // TARGET_INITIALIZER must appear as a code identifier token.
+    let seen = Lexer::new(&source).any(|token| {
+        token.kind == Kind::Ident && token.context == Context::Code && token.text(&source) == "TARGET_INITIALIZER"
+    });
+    assert!(seen);
+
+    // Braces must balance in a well-formed TU.
+    let (_, _, braces) = balance(&source);
+    assert_eq!(braces, 0, "i386.cc brace balance");
+}
+
+#[test]
+fn lex_all_core_headers_do_not_panic() {
+    let root = require_tree!();
+    // A quick robustness sweep over the core headers; none should panic and
+    // every token must have sane bounds.
+    let directory = root.join("gcc");
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "h") {
+            let Ok(source) = std::fs::read_to_string(&path) else { continue };
+            for token in Lexer::new(&source) {
+                assert!(token.start < token.end && token.end <= source.len(), "bad token bounds in {}", path.display());
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "only {checked} headers checked; wrong directory?");
+}
+
+#[test]
+fn parse_target_def() {
+    use gen_multi_target_gcc::extract::targetdef::{parse_file, HookKind};
+    let root = require_tree!();
+    let hooks = parse_file(&root.join("gcc/target.def")).unwrap();
+
+    // Pinned counts: these are the drift tripwire. When a trunk bump changes
+    // them, extract --check reports it and these pins get updated knowingly.
+    let count = |kind: HookKind| hooks.iter().filter(|hook| hook.kind == kind).count();
+    assert_eq!(count(HookKind::Fn), 457, "DEFHOOK count");
+    assert_eq!(count(HookKind::FnUndoc), 15, "DEFHOOK_UNDOC count");
+    // 46 = 44 standalone + aligned_op/unaligned_op inline; the DEFHOOKPOD
+    // inside the #define DEF_TARGET_INSN body is preproc context (skipped).
+    assert_eq!(count(HookKind::Pod), 46, "DEFHOOKPOD count");
+    assert_eq!(count(HookKind::PodX), 1, "DEFHOOKPODX count");
+
+    // Spot checks against known entries.
+    let integer = hooks.iter().find(|hook| hook.macro_name == "TARGET_ASM_INTEGER").unwrap();
+    assert_eq!(integer.name, "integer");
+    assert_eq!(integer.c_type, "bool");
+    assert_eq!(integer.parameters, "(rtx x, unsigned int size, int aligned_p)");
+    assert_eq!(integer.default_initializer, "default_assemble_integer");
+    assert_eq!(integer.struct_path.last().map(String::as_str), Some("asm_out"));
+    assert!(integer.documentation.contains("assemble_integer"));
+
+    let have_tls = hooks.iter().find(|hook| hook.macro_name == "TARGET_HAVE_TLS");
+    assert!(have_tls.is_some(), "TARGET_HAVE_TLS not found");
+
+    // Every hook has a name and macro name; paths are within gcc_target.
+    for hook in &hooks {
+        assert!(!hook.name.is_empty());
+        assert!(hook.macro_name.starts_with("TARGET_"), "{}", hook.macro_name);
+        assert_eq!(hook.struct_path.first().map(String::as_str), Some("gcc_target"));
+    }
+}
+
+#[test]
+fn parse_other_target_defs() {
+    use gen_multi_target_gcc::extract::targetdef::parse_file;
+    let root = require_tree!();
+    // The sibling hook tables parse with the same grammar.
+    for (relative_path, min_hooks) in [
+        ("gcc/common/common-target.def", 10),
+        ("gcc/c-family/c-target.def", 8),
+        ("gcc/d/d-target.def", 9),
+    ] {
+        let hooks = parse_file(&root.join(relative_path)).unwrap();
+        assert!(hooks.len() >= min_hooks, "{relative_path}: only {} hooks", hooks.len());
+    }
+}
