@@ -3,3 +3,4 @@
 pub mod configgcc;
 pub mod targetdef;
 pub mod texi;
+pub mod usage;

@@ -243,3 +243,35 @@ fn extract_config_gcc_for_prototype_targets() {
     // An unknown triple must fail loudly, not silently produce garbage.
     assert!(extract(&root, "not-a-real-triple").is_err());
 }
+
+#[test]
+fn usage_scan_prototype_names() {
+    use gen_multi_target_gcc::extract::usage::scan;
+    use std::collections::HashSet;
+    let root = require_tree!();
+
+    let tracked: HashSet<String> = ["UNITS_PER_WORD", "FIRST_PSEUDO_REGISTER", "Pmode"]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let result = scan(&root, &tracked).unwrap();
+    assert!(result.files_scanned > 2000, "only {} files scanned", result.files_scanned);
+
+    let units = &result.summaries["UNITS_PER_WORD"];
+    for port in ["i386", "aarch64", "m68k"] {
+        assert!(
+            units.defining_ports.iter().any(|defining| defining == port),
+            "UNITS_PER_WORD not seen as defined by {port}: {:?}",
+            units.defining_ports
+        );
+    }
+    assert!(units.core_code_uses > 100, "core uses: {}", units.core_code_uses);
+    assert!(units.core_file_count > 20, "core files: {}", units.core_file_count);
+
+    let first_pseudo = &result.summaries["FIRST_PSEUDO_REGISTER"];
+    assert!(first_pseudo.core_code_uses > 50);
+    assert!(first_pseudo.defining_ports.len() > 30, "most ports define it");
+
+    let pmode = &result.summaries["Pmode"];
+    assert!(pmode.core_code_uses > 100);
+}
