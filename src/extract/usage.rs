@@ -130,7 +130,9 @@ pub fn scan(gcc_top: &Path, tracked_names: &HashSet<String>) -> Result<UsageScan
 
     let worker_count = std::thread::available_parallelism().map_or(4, |n| n.get());
     let next_index = std::sync::atomic::AtomicUsize::new(0);
-    let merged: Mutex<HashMap<String, UsageSummary>> = Mutex::new(HashMap::new());
+    type CoreFileSets = HashMap<String, HashSet<PathBuf>>;
+    let merged: Mutex<(HashMap<String, UsageSummary>, CoreFileSets)> =
+        Mutex::new((HashMap::new(), HashMap::new()));
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
@@ -158,10 +160,13 @@ pub fn scan(gcc_top: &Path, tracked_names: &HashSet<String>) -> Result<UsageScan
                         &mut local_core_files,
                     );
                 }
-                // Merge into the shared map.
+                // Merge into the shared maps. Full core-file sets are kept
+                // until the end so sample selection is deterministic
+                // regardless of thread scheduling.
                 let mut shared = merged.lock().unwrap();
+                let (shared_summaries, shared_core_files) = &mut *shared;
                 for (name, summary) in local {
-                    let target = shared.entry(name.clone()).or_default();
+                    let target = shared_summaries.entry(name.clone()).or_default();
                     target.core_code_uses += summary.core_code_uses;
                     target.core_conditional_uses += summary.core_conditional_uses;
                     target.port_uses += summary.port_uses;
@@ -177,25 +182,24 @@ pub fn scan(gcc_top: &Path, tracked_names: &HashSet<String>) -> Result<UsageScan
                     }
                 }
                 for (name, files) in local_core_files {
-                    let target = shared.entry(name).or_default();
-                    target.core_file_count += files.len();
-                    for file in files {
-                        if target.core_sample_files.len() < 5
-                            && !target.core_sample_files.contains(&file)
-                        {
-                            target.core_sample_files.push(file);
-                        }
-                    }
+                    shared_core_files.entry(name).or_default().extend(files);
                 }
             });
         }
     });
 
-    let mut summaries = merged.into_inner().unwrap();
+    let (mut summaries, core_file_sets) = merged.into_inner().unwrap();
+    for (name, files) in core_file_sets {
+        let summary = summaries.entry(name).or_default();
+        summary.core_file_count = files.len();
+        let mut sorted: Vec<PathBuf> = files.into_iter().collect();
+        sorted.sort();
+        sorted.truncate(5);
+        summary.core_sample_files = sorted;
+    }
     for summary in summaries.values_mut() {
         summary.defining_ports.sort();
         summary.md_dependent_ports.sort();
-        summary.core_sample_files.sort();
     }
     Ok(UsageScan { summaries, files_scanned })
 }
