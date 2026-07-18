@@ -12,6 +12,7 @@ use gen_multi_target_gcc::config::Config;
 use gen_multi_target_gcc::doctor;
 use gen_multi_target_gcc::error::{self, Result};
 use gen_multi_target_gcc::extract;
+use gen_multi_target_gcc::phases;
 
 // TODO(foundations): drop the allow once dispatch consumes the fields.
 #[allow(dead_code)]
@@ -199,21 +200,40 @@ fn main() {
         Command::Classify => {
             load_config(&options).and_then(|config| classify::run(&config).map(|_| ()))
         }
+        Command::Apply { phase, through, all, dry_run } => {
+            load_config(&options).and_then(|config| {
+                let selector = if let Some(id) = phase {
+                    phases::Selector::One(id.clone())
+                } else if let Some(id) = through {
+                    phases::Selector::Through(id.clone())
+                } else if *all {
+                    phases::Selector::All
+                } else {
+                    return Err(error::Error::other(
+                        "apply needs --phase ID, --through ID, or --all",
+                    ));
+                };
+                phases::apply(&config, &selector, *dry_run)
+            })
+        }
+        Command::Plan { check_anchors: _ } => {
+            load_config(&options).and_then(|config| phases::plan_table(&config))
+        }
+        Command::Status => load_config(&options).and_then(|config| phases::status(&config)),
+        Command::Reset { to_phase: None } => {
+            load_config(&options).and_then(|config| phases::reset(&config))
+        }
         _ => match load_config(&options) {
             Err(error) => Err(error),
             Ok(_config) => Err(error::Error::other(format!(
                 "`{}` is not implemented yet (foundations milestone)",
                 match &options.command {
-                    Command::Extract { .. } | Command::Classify => unreachable!(),
-                    Command::Plan { .. } => "plan",
-                    Command::Apply { .. } => "apply",
+                    Command::Reset { .. } => "reset --to-phase",
                     Command::Verify { .. } => "verify",
-                    Command::Status => "status",
-                    Command::Reset { .. } => "reset",
                     Command::Rebase { .. } => "rebase",
                     Command::Export { .. } => "export",
                     Command::Check { .. } => "check",
-                    Command::Doctor => unreachable!(),
+                    _ => unreachable!(),
                 }
             ))),
         },

@@ -31,17 +31,17 @@ pub fn run(config: Option<&Config>) -> Result<()> {
     match shexec::run(current_directory, python3, &["--version"]) {
         Ok(captured) if captured.success() => {
             checks.push(("python3", Status::Ok(format!("{python3}: {}", captured.stdout.trim()))));
-            let imports = shexec::run(current_directory, python3, &["-c", "import unidiff, termcolor"]);
+            let imports = shexec::run(current_directory, python3, &["-c", "import unidiff, termcolor, git"]);
             let venv_hint = config.map_or_else(
                 || "state/pyenv".to_string(),
                 |config_value| config_value.state_directory.join("pyenv").display().to_string(),
             );
             checks.push((
-                "python3 modules (unidiff, termcolor)",
+                "python3 modules (unidiff, termcolor, GitPython)",
                 match imports {
                     Ok(captured) if captured.success() => Status::Ok("importable".into()),
                     _ => Status::Fail(format!(
-                        "missing; contrib/check_GNU_style.py needs them. Fix: python3 -m venv {venv_hint} && {venv_hint}/bin/pip install unidiff termcolor"
+                        "missing; contrib/check_GNU_style.py needs them. Fix: python3 -m venv {venv_hint} && {venv_hint}/bin/pip install unidiff termcolor GitPython"
                     )),
                 },
             ));

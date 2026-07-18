@@ -20,6 +20,8 @@ pub struct Config {
     pub base_revision: String,
     /// Enabled target triples; first entry is the primary/default target.
     pub targets: Vec<String>,
+    /// Co-Authored-By trailers for generated GCC commits.
+    pub co_authors: Vec<String>,
     /// python3 interpreter (for contrib/ checkers).
     pub python3: String,
     /// autoconf 2.69 binary name (needed only by the configure phase).
@@ -64,6 +66,13 @@ impl Config {
         })?;
         let branch = git.get_string("branch").unwrap_or("multi-target").to_string();
         let base_revision = get_string_key(git, "git", "base_revision")?;
+        let co_authors = match git.get_array("co_authors") {
+            Ok(array) => array
+                .iter()
+                .filter_map(|value| value.as_string().map(str::to_string))
+                .collect(),
+            Err(_) => vec!["Claude Fable 5 <noreply@anthropic.com>".to_string()],
+        };
 
         let targets_table = toml.get_table("targets").map_err(|_| Error::Config {
             path: path.to_path_buf(),
@@ -116,6 +125,7 @@ impl Config {
             branch,
             base_revision,
             targets,
+            co_authors,
             python3,
             autoconf269,
             jobs,

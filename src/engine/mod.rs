@@ -34,6 +34,9 @@ pub enum Edit {
     Anchored { file: PathBuf, anchor: anchor::Anchor, operation: anchor::Operation },
     /// Create a new file with the given contents (must not already exist).
     NewFile { path: PathBuf, contents: String },
+    /// Run a command inside the tree (regeneration steps like autoconf).
+    /// `working_directory` is relative to the GCC top level.
+    Command { working_directory: PathBuf, program: String, arguments: Vec<String> },
 }
 
 /// One logical change: a set of edits plus its ChangeLog metadata.
@@ -67,6 +70,12 @@ pub fn apply_edit(root: &Path, edit: &Edit, phase: &str) -> Result<()> {
             }
             std::fs::write(&full, contents).map_err(|error| Error::io(&full, error))?;
             Ok(())
+        }
+        Edit::Command { working_directory, program, arguments } => {
+            let directory = root.join(working_directory);
+            let argument_slices: Vec<&str> =
+                arguments.iter().map(String::as_str).collect();
+            crate::shexec::check(&directory, program, &argument_slices).map(|_| ())
         }
     }
 }
