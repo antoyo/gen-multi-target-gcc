@@ -13,6 +13,7 @@ use gen_multi_target_gcc::doctor;
 use gen_multi_target_gcc::error::{self, Result};
 use gen_multi_target_gcc::extract;
 use gen_multi_target_gcc::phases;
+use gen_multi_target_gcc::verify;
 
 // TODO(foundations): drop the allow once dispatch consumes the fields.
 #[allow(dead_code)]
@@ -219,6 +220,16 @@ fn main() {
         Command::Plan { check_anchors: _ } => {
             load_config(&options).and_then(|config| phases::plan_table(&config))
         }
+        Command::Verify { phase: _, tier, baseline, force } => {
+            load_config(&options).and_then(|config| {
+                let verify_tier = match tier {
+                    Tier::Quick => verify::Tier::Quick,
+                    Tier::Bootstrap => verify::Tier::Bootstrap,
+                    Tier::Full => verify::Tier::Full,
+                };
+                verify::run(&config, verify_tier, *baseline, *force)
+            })
+        }
         Command::Status => load_config(&options).and_then(|config| phases::status(&config)),
         Command::Reset { to_phase: None } => {
             load_config(&options).and_then(|config| phases::reset(&config))
@@ -229,7 +240,6 @@ fn main() {
                 "`{}` is not implemented yet (foundations milestone)",
                 match &options.command {
                     Command::Reset { .. } => "reset --to-phase",
-                    Command::Verify { .. } => "verify",
                     Command::Rebase { .. } => "rebase",
                     Command::Export { .. } => "export",
                     Command::Check { .. } => "check",

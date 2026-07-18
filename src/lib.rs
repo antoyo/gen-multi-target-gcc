@@ -18,3 +18,4 @@ pub mod lexer;
 pub mod phases;
 pub mod shexec;
 pub mod state;
+pub mod verify;
