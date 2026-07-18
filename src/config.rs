@@ -71,7 +71,7 @@ impl Config {
                 .iter()
                 .filter_map(|value| value.as_string().map(str::to_string))
                 .collect(),
-            Err(_) => vec!["Claude Fable 5 <noreply@anthropic.com>".to_string()],
+            Err(_) => Vec::new(),
         };
 
         let targets_table = toml.get_table("targets").map_err(|_| Error::Config {

@@ -10,6 +10,8 @@ branch = "multi-target"
 # Pinned base revision the series is generated against.
 # `rebase --onto <rev>` updates this.
 base_revision = "f8eeddb64139a05a3ba250350394159e3ecbd285"
+# Optional Co-Authored-By trailers for generated GCC commits, e.g.:
+# co_authors = ["Name <email@example.org>"]
 
 [targets]
 # First entry is the primary (configure-time default) target.
