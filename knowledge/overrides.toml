@@ -1,0 +1,19 @@
+# Human overrides for the macro classification.
+#
+# `classify` applies these on top of the mechanical rules; fields win
+# individually. An override naming a macro that no longer exists in
+# macros.generated.toml is a hard error (stale-override tripwire).
+#
+# Fields per [[override]] entry:
+#   name     (required) — the macro name
+#   category — one of: trivially-convertible | md-dependent |
+#              compile-time-constant | per-port-only | spec-macro
+#   group    — replace the section-derived commit batch slug
+#   reason   — why the override exists (recorded in the classification)
+#   skip     — exclude from conversion work entirely, with the reason
+#
+# Example:
+# [[override]]
+# name = "SOME_MACRO"
+# category = "md-dependent"
+# reason = "expands to a port function that calls recog(); body scan cannot see it"

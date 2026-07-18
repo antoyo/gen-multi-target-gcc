@@ -7,9 +7,11 @@ use std::path::PathBuf;
 
 use bpaf::{construct, long, OptionParser, Parser};
 
+use gen_multi_target_gcc::classify;
 use gen_multi_target_gcc::config::Config;
-use gen_multi_target_gcc::error::{self, Result};
 use gen_multi_target_gcc::doctor;
+use gen_multi_target_gcc::error::{self, Result};
+use gen_multi_target_gcc::extract;
 
 // TODO(foundations): drop the allow once dispatch consumes the fields.
 #[allow(dead_code)]
@@ -191,13 +193,18 @@ fn main() {
                 Err(error) => Err(error),
             }
         }
+        Command::Extract { check } => {
+            load_config(&options).and_then(|config| extract::run(&config, *check))
+        }
+        Command::Classify => {
+            load_config(&options).and_then(|config| classify::run(&config).map(|_| ()))
+        }
         _ => match load_config(&options) {
             Err(error) => Err(error),
             Ok(_config) => Err(error::Error::other(format!(
                 "`{}` is not implemented yet (foundations milestone)",
                 match &options.command {
-                    Command::Extract { .. } => "extract",
-                    Command::Classify => "classify",
+                    Command::Extract { .. } | Command::Classify => unreachable!(),
                     Command::Plan { .. } => "plan",
                     Command::Apply { .. } => "apply",
                     Command::Verify { .. } => "verify",

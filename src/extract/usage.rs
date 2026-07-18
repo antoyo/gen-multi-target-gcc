@@ -45,9 +45,32 @@ pub struct UsageScan {
 }
 
 /// Does an identifier look like a symbol produced by the gen* programs?
+/// The `gen_` prefix needs care: core emit-rtl.cc/rtl.h helpers also use it
+/// (gen_rtx_REG, gen_reg_rtx, gen_int_mode, ...) but are NOT .md-generated.
 fn is_md_generated_symbol(name: &str) -> bool {
-    name.starts_with("gen_")
-        || name.starts_with("HAVE_")
+    const CORE_GEN_HELPERS: &[&str] = &[
+        "gen_reg_rtx",
+        "gen_raw_REG",
+        "gen_label_rtx",
+        "gen_lowpart",
+        "gen_lowpart_common",
+        "gen_lowpart_SUBREG",
+        "gen_lowpart_if_possible",
+        "gen_highpart",
+        "gen_highpart_mode",
+        "gen_int_mode",
+        "gen_int_shift_amount",
+        "gen_rtvec",
+        "gen_rtvec_v",
+        "gen_frame_mem",
+        "gen_const_mem",
+        "gen_tmp_stack_mem",
+        "gen_hard_reg_clobber",
+    ];
+    if name.starts_with("gen_") {
+        return !name.starts_with("gen_rtx_") && !CORE_GEN_HELPERS.contains(&name);
+    }
+    name.starts_with("HAVE_")
         || name.starts_with("CODE_FOR_")
         || name.starts_with("get_attr_")
         || name == "recog"
