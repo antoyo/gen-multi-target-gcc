@@ -309,7 +309,7 @@ pub fn baseline(config: &Config, force: bool) -> Result<()> {
 }
 
 /// Quick tier for the current branch state.
-pub fn quick(config: &Config) -> Result<()> {
+pub fn quick(config: &Config, generated_only: bool) -> Result<()> {
     let manifest_path = baseline_manifest_path(config);
     if !manifest_path.is_file() {
         return Err(Error::other("no baseline captured yet — run `verify --baseline` first"));
@@ -339,7 +339,11 @@ pub fn quick(config: &Config) -> Result<()> {
     let mut differing = Vec::new();
     let mut missing = Vec::new();
     let mut identical = 0usize;
+    const BINARY_ARTIFACTS: &[&str] = &["cc1", "cc1plus", "xgcc", "cpp", "configargs.h"];
     for (name, baseline_hash) in &baseline_hashes {
+        if generated_only && BINARY_ARTIFACTS.contains(&name.as_str()) {
+            continue;
+        }
         match current.get(name) {
             Some(current_hash) if current_hash == baseline_hash => identical += 1,
             Some(_) => differing.push(name.clone()),
@@ -398,12 +402,18 @@ pub fn bootstrap(config: &Config) -> Result<()> {
     Ok(())
 }
 
-pub fn run(config: &Config, tier: Tier, want_baseline: bool, force: bool) -> Result<()> {
+pub fn run(
+    config: &Config,
+    tier: Tier,
+    want_baseline: bool,
+    force: bool,
+    generated_only: bool,
+) -> Result<()> {
     if want_baseline {
         return baseline(config, force);
     }
     match tier {
-        Tier::Quick => quick(config),
+        Tier::Quick => quick(config, generated_only),
         Tier::Bootstrap => bootstrap(config),
         Tier::Full => Err(Error::other(
             "`verify --full` (bootstrap + testsuite + compare_tests) is not implemented yet; \

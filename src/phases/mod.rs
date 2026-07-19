@@ -4,6 +4,7 @@
 
 mod p00_preparation;
 mod p01_configure;
+mod p02_registry;
 
 use crate::changelog::{self, ChangeLogLocations};
 use crate::config::Config;
@@ -36,6 +37,7 @@ pub fn registry() -> Vec<Box<dyn Phase>> {
     vec![
         Box::new(p00_preparation::Preparation),
         Box::new(p01_configure::ConfigurePlumbing),
+        Box::new(p02_registry::RegistrySkeleton),
     ]
 }
 

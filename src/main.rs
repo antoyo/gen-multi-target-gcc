@@ -24,7 +24,7 @@ enum Command {
     Classify,
     Plan { check_anchors: bool },
     Apply { phase: Option<String>, through: Option<String>, all: bool, dry_run: bool },
-    Verify { phase: Option<String>, tier: Tier, baseline: bool, force: bool },
+    Verify { phase: Option<String>, tier: Tier, baseline: bool, force: bool, generated_only: bool },
     Status,
     Reset { to_phase: Option<String> },
     Rebase { onto: String },
@@ -120,7 +120,10 @@ fn cli() -> OptionParser<Options> {
         .help("Build and test the base commit; store baseline sums and byte manifests")
         .switch();
     let force = long("force").help("Ignore the verify cache").switch();
-    let verify = construct!(Command::Verify { phase(verify_phase), tier, baseline, force })
+    let generated_only = long("generated-only")
+        .help("Byte-compare only generated sources, not binaries (for commits adding dormant objects)")
+        .switch();
+    let verify = construct!(Command::Verify { phase(verify_phase), tier, baseline, force, generated_only })
         .to_options()
         .descr("Run validation builds/tests for phase boundaries");
     let verify = verify.command("verify");
@@ -220,14 +223,14 @@ fn main() {
         Command::Plan { check_anchors: _ } => {
             load_config(&options).and_then(|config| phases::plan_table(&config))
         }
-        Command::Verify { phase: _, tier, baseline, force } => {
+        Command::Verify { phase: _, tier, baseline, force, generated_only } => {
             load_config(&options).and_then(|config| {
                 let verify_tier = match tier {
                     Tier::Quick => verify::Tier::Quick,
                     Tier::Bootstrap => verify::Tier::Bootstrap,
                     Tier::Full => verify::Tier::Full,
                 };
-                verify::run(&config, verify_tier, *baseline, *force)
+                verify::run(&config, verify_tier, *baseline, *force, *generated_only)
             })
         }
         Command::Status => load_config(&options).and_then(|config| phases::status(&config)),

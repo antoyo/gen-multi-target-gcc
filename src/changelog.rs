@@ -124,23 +124,38 @@ pub fn build_message(
         message.push('\n');
         message.push_str(directory);
         message.push_str("/ChangeLog:\n\n");
+        let mut previous_file: Option<&str> = None;
         for (relative, entry) in entries {
+            // The checker requires one `* file` entry per file; further
+            // changes to the same file continue as `(symbol):` lines.
             let mut text = String::new();
-            text.push_str("* ");
-            text.push_str(relative);
-            match &entry.symbol {
-                Some(symbol) => {
-                    text.push_str(" (");
-                    text.push_str(symbol);
-                    text.push_str("): ");
+            if previous_file == Some(relative.as_str()) {
+                let Some(symbol) = &entry.symbol else {
+                    return Err(Error::other(format!(
+                        "repeated ChangeLog entry for {relative} needs a symbol"
+                    )));
+                };
+                text.push('(');
+                text.push_str(symbol);
+                text.push_str("): ");
+            } else {
+                text.push_str("* ");
+                text.push_str(relative);
+                match &entry.symbol {
+                    Some(symbol) => {
+                        text.push_str(" (");
+                        text.push_str(symbol);
+                        text.push_str("): ");
+                    }
+                    None => text.push_str(": "),
                 }
-                None => text.push_str(": "),
             }
             text.push_str(entry.what.trim());
             for line in wrap_entry(&text) {
                 message.push_str(&line);
                 message.push('\n');
             }
+            previous_file = Some(relative.as_str());
         }
     }
 
@@ -262,5 +277,21 @@ mod tests {
             assert!(width <= WRAP_COLUMNS, "line too wide: {line:?}");
         }
         assert!(message.contains("\t* toplev.cc (toplev::main): This description"));
+    }
+
+    #[test]
+    fn repeated_file_entries_merge() {
+        let entries = vec![
+            LogEntry::new("gcc/Makefile.in", Some("OBJS"), "Add target-registry.o."),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("CFLAGS-target-registry.o"),
+                "New.",
+            ),
+        ];
+        let message = build_message(&locations(), "t", &[], &entries, &[]).unwrap();
+        assert!(message.contains("\t* Makefile.in (OBJS): Add target-registry.o.\n"));
+        assert!(message.contains("\t(CFLAGS-target-registry.o): New.\n"));
+        assert_eq!(message.matches("* Makefile.in").count(), 1);
     }
 }
