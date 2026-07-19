@@ -3,6 +3,7 @@
 //! for resume.
 
 mod p00_preparation;
+mod p01_configure;
 
 use crate::changelog::{self, ChangeLogLocations};
 use crate::config::Config;
@@ -32,7 +33,10 @@ pub trait Phase {
 
 /// All phases, in series order.
 pub fn registry() -> Vec<Box<dyn Phase>> {
-    vec![Box::new(p00_preparation::Preparation)]
+    vec![
+        Box::new(p00_preparation::Preparation),
+        Box::new(p01_configure::ConfigurePlumbing),
+    ]
 }
 
 /// Which phases to apply.
@@ -181,8 +185,9 @@ fn apply_one_commit(
     }
     git.add_all()?;
 
-    // Style gate over the staged diff of non-generated files only
-    // (regenerated files like `configure` are not style-checkable).
+    // Style gate over the staged diff of C/C++-family sources only:
+    // check_GNU_style.py targets GNU C style; shell fragments (config.gcc),
+    // m4 (configure.ac), texinfo, and regenerated files would false-positive.
     let log_entries: Vec<engine::LogEntry> = commit_plan
         .transforms
         .iter()
@@ -191,14 +196,22 @@ fn apply_one_commit(
     let style_paths: Vec<String> = log_entries
         .iter()
         .filter(|entry| entry.what.trim() != "Regenerate.")
+        .filter(|entry| {
+            matches!(
+                entry.file.extension().and_then(|extension| extension.to_str()),
+                Some("c" | "cc" | "h" | "def")
+            )
+        })
         .map(|entry| entry.file.to_string_lossy().into_owned())
         .collect();
-    let mut diff_arguments = vec!["diff", "--cached", "--"];
-    for path in &style_paths {
-        diff_arguments.push(path);
+    if !style_paths.is_empty() {
+        let mut diff_arguments = vec!["diff", "--cached", "--"];
+        for path in &style_paths {
+            diff_arguments.push(path);
+        }
+        let style_diff = crate::shexec::check(git.directory(), "git", &diff_arguments)?;
+        gates::style_gate(config, &commit_plan.slug, &style_diff)?;
     }
-    let style_diff = crate::shexec::check(git.directory(), "git", &diff_arguments)?;
-    gates::style_gate(config, &commit_plan.slug, &style_diff)?;
 
     let message = changelog::build_message(
         locations,

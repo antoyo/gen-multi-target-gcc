@@ -55,9 +55,11 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 fn jobs(config: &Config) -> String {
-    let count = config
-        .jobs
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    // Default leaves two cores free: a full-width GCC build can freeze an
+    // interactive machine.
+    let count = config.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(2).max(1))
+    });
     format!("-j{count}")
 }
 

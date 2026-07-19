@@ -24,3 +24,6 @@ enabled = [
 [tools]
 python3 = "python3"
 autoconf269 = "/opt/gcc-contrib-tools/bin/autoconf-2.69"
+# Parallel build jobs. Kept below the core count so builds do not freeze
+# the machine (override per run with --jobs).
+jobs = 4
