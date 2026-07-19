@@ -7,6 +7,7 @@ mod p01_configure;
 mod p02_registry;
 mod p03_accessors;
 mod p04_md_hooks;
+mod p06_options;
 
 use crate::changelog::{self, ChangeLogLocations};
 use crate::config::Config;
@@ -46,6 +47,7 @@ pub fn registry() -> Vec<Box<dyn Phase>> {
         Box::new(p02_registry::RegistrySkeleton),
         Box::new(p03_accessors::Accessors),
         Box::new(p04_md_hooks::MdHooks),
+        Box::new(p06_options::Options),
     ]
 }
 
