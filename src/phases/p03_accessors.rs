@@ -31,6 +31,7 @@ impl Phase for Accessors {
             insn_data_commit(),
             recognizer_entry_points_commit(),
             optab_entry_points_commit(),
+            insn_attr_entry_points_commit(),
         ])
     }
 }
@@ -485,6 +486,168 @@ fn optab_entry_points_commit() -> CommitPlan {
              descriptor can only carry once the superset headers land. \
              Single-target builds inline the accessors to direct calls."
                 .to_string(),
+        ],
+        transforms: vec![transform],
+    }
+}
+
+/// Commit 4: the insn attribute and DFA scheduler entry points that
+/// insn-attr.h declares. They route as object-like macros over an
+/// insn_attr_ops block of the descriptor (the insn_data pattern, not the
+/// accessor pattern): insn-attr.h itself defines several of the names as
+/// stub macros when an attribute is missing, and final.cc passes
+/// insn_default_length / insn_min_length around as function pointer
+/// values, both of which macros handle and call-shaped accessors do not.
+/// The macros live in a new insn-attr-ops.h that the core consumers
+/// include in place of insn-attr.h, so their visibility is opt-in per
+/// file (the analyzer's unrelated state_transition never sees them).
+fn insn_attr_entry_points_commit() -> CommitPlan {
+    let new_routing_header = Edit::NewFile {
+        path: "gcc/insn-attr-ops.h".into(),
+        contents: include_str!("../../templates/gcc/insn-attr-ops.h").to_string(),
+    };
+
+    let add_struct = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p03c4-backend-h-struct",
+            "/* Everything the compiler needs in order to address one built-in\n",
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p03-backend-h-attr-ops-struct.h")
+                .to_string(),
+        ),
+    };
+    let add_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p03c4-backend-h-field",
+            "  enum insn_code (*raw_optab_handler) (unsigned);\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p03-backend-h-attr-ops-field.h")
+                .to_string(),
+        ),
+    };
+
+    let include_attr = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once("p03c4-registry-include", "#include \"recog.h\"\n"),
+        operation: Operation::InsertAfter("#include \"insn-attr.h\"\n".to_string()),
+    };
+    let initialize_fields = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once("p03c4-registry-init", "  raw_optab_handler\n};\n"),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p03-registry-init-attr-ops.cc")
+                .to_string(),
+        ),
+    };
+
+    let mut edits = vec![
+        new_routing_header,
+        add_struct,
+        add_field,
+        include_attr,
+        initialize_fields,
+    ];
+
+    // The consumers swap their insn-attr.h include for the routing header;
+    // no use site changes spelling.
+    for (id, file) in [
+        ("p03c4-include-final", "gcc/final.cc"),
+        ("p03c4-include-reorg", "gcc/reorg.cc"),
+        ("p03c4-include-recog", "gcc/recog.cc"),
+        ("p03c4-include-haifa", "gcc/haifa-sched.cc"),
+        ("p03c4-include-sched-rgn", "gcc/sched-rgn.cc"),
+        ("p03c4-include-modulo", "gcc/modulo-sched.cc"),
+        ("p03c4-include-sel-sched", "gcc/sel-sched.cc"),
+        ("p03c4-include-sel-sched-ir", "gcc/sel-sched-ir.cc"),
+    ] {
+        edits.push(Edit::Anchored {
+            file: file.into(),
+            anchor: Anchor::once(id, "#include \"insn-attr.h\"\n"),
+            operation: Operation::Replace("#include \"insn-attr-ops.h\"\n".to_string()),
+        });
+    }
+    edits.push(Edit::Anchored {
+        file: "gcc/cfgexpand.cc".into(),
+        anchor: Anchor::once(
+            "p03c4-include-cfgexpand",
+            "#include \"insn-attr.h\" /* For INSN_SCHEDULING.  */\n",
+        ),
+        operation: Operation::Replace(
+            "#include \"insn-attr-ops.h\" /* For INSN_SCHEDULING.  */\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/run-rtl-passes.cc".into(),
+        anchor: Anchor::once(
+            "p03c4-include-run-rtl-passes",
+            "#include \"insn-attr.h\" /* for init_sched_attrs.  */\n",
+        ),
+        operation: Operation::Replace(
+            "#include \"insn-attr-ops.h\" /* for init_sched_attrs.  */\n".to_string(),
+        ),
+    });
+
+    let swap_note = "Include insn-attr-ops.h in place of insn-attr.h.";
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("insn_attr_ops"),
+                "New.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the attr_ops field.",
+            ),
+            LogEntry::new("gcc/insn-attr-ops.h", None, "New file."),
+            LogEntry::new("gcc/cfgexpand.cc", None, swap_note),
+            LogEntry::new("gcc/final.cc", None, swap_note),
+            LogEntry::new("gcc/haifa-sched.cc", None, swap_note),
+            LogEntry::new("gcc/modulo-sched.cc", None, swap_note),
+            LogEntry::new("gcc/recog.cc", None, swap_note),
+            LogEntry::new("gcc/reorg.cc", None, swap_note),
+            LogEntry::new("gcc/run-rtl-passes.cc", None, swap_note),
+            LogEntry::new("gcc/sched-rgn.cc", None, swap_note),
+            LogEntry::new("gcc/sel-sched.cc", None, swap_note),
+            LogEntry::new("gcc/sel-sched-ir.cc", None, swap_note),
+            LogEntry::new("gcc/target-registry.cc", None, "Include insn-attr.h."),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Initialize the insn attribute entry points.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p03-accessors/04-insn-attr-entry-points".into(),
+        title: "Route the generated insn attribute entry points through the descriptor"
+            .into(),
+        body: vec![
+            "The entry points that insn-attr.h declares — insn lengths, the \
+             enabled and preferred_for_* attributes, delay slot descriptions \
+             and the DFA pipeline hazard recognizer — become an \
+             insn_attr_ops block inside the backend descriptor. The routing \
+             follows the insn_data pattern rather than the accessor pattern: \
+             insn-attr.h itself defines several of these names as stub \
+             macros when the target lacks the corresponding attribute, and \
+             final.cc passes insn_default_length and insn_min_length around \
+             as function pointer values, so a new insn-attr-ops.h redefines \
+             the names as object-like macros over the descriptor and the \
+             core consumers include it in place of insn-attr.h, leaving \
+             every use site unchanged. The macros are opt-in per file, and \
+             none of the names has another meaning among the includers (the \
+             analyzer's state_transition never sees this header). The DFA \
+             block of the descriptor is null for targets without insn \
+             reservations, whose scheduler consumers compile away under \
+             INSN_SCHEDULING. Single-target builds define no macros and are \
+             unchanged.".to_string(),
         ],
         transforms: vec![transform],
     }

@@ -1,0 +1,36 @@
+  raw_optab_handler,
+  {
+    insn_default_length,
+    insn_min_length,
+    insn_variable_length_p,
+    insn_current_length,
+    get_attr_enabled,
+    get_attr_preferred_for_size,
+    get_attr_preferred_for_speed,
+    num_delay_slots,
+    eligible_for_delay,
+    const_num_delay_slots,
+    eligible_for_annul_true,
+    eligible_for_annul_false,
+#ifdef INSN_SCHEDULING
+    init_sched_attrs,
+    &insn_default_latency,
+    bypass_p,
+    insn_latency,
+    maximal_insn_latency,
+    &max_insn_queue_index,
+    state_size,
+    state_reset,
+    state_transition,
+    state_dead_lock_p,
+    min_insn_conflict_delay,
+    print_reservation,
+    dfa_start,
+    dfa_finish,
+    dfa_clear_single_insn_cache,
+#else
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+#endif
+  }
+};
