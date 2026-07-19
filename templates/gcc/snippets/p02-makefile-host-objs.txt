@@ -1,0 +1,2 @@
+  $(OBJS-libcommon-target) main.o target-registry.o \
+  c-family/cppspec.o \

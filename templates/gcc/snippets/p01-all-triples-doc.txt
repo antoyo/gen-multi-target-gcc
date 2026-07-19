@@ -1,0 +1,4 @@
+#  multi_target_all_triples
+#			One representative target triplet per multi-target-ready
+#			port, used to expand --enable-multi-target=all.
+#

@@ -39,23 +39,7 @@ fn this_target_backend_commit() -> CommitPlan {
         file: "gcc/target-backend.h".into(),
         anchor: Anchor::once("p02c2-backend-h-end", "};\n\n#endif\n"),
         operation: Operation::Replace(
-            "};\n\
-             \n\
-             /* The descriptor of the configured target.  */\n\
-             extern const struct target_backend default_target_backend;\n\
-             \n\
-             #if ENABLE_MULTI_TARGET\n\
-             /* The backend the compiler is currently addressing; installed when\n\
-             \x20  a target is activated.  */\n\
-             extern const struct target_backend *this_target_backend;\n\
-             #else\n\
-             /* A single-target build only ever addresses the configured\n\
-             \x20  target.  */\n\
-             #define this_target_backend (&default_target_backend)\n\
-             #endif\n\
-             \n\
-             #endif\n"
-                .to_string(),
+            include_str!("../../templates/gcc/snippets/p02-backend-h-tail.h").to_string(),
         ),
     };
 
@@ -63,25 +47,10 @@ fn this_target_backend_commit() -> CommitPlan {
         file: "gcc/target-registry.cc".into(),
         anchor: Anchor::once(
             "p02c2-registry-cc-definition",
-            "static const struct target_backend primary_target_backend =\n\
-             {\n\
-             \x20 TARGET_BACKEND_PRIMARY_TRIPLE,\n\
-             \x20 &targetm\n\
-             };\n",
+            include_str!("../../templates/gcc/snippets/p02-registry-definition-anchor.cc"),
         ),
         operation: Operation::Replace(
-            "const struct target_backend default_target_backend =\n\
-             {\n\
-             \x20 TARGET_BACKEND_PRIMARY_TRIPLE,\n\
-             \x20 &targetm\n\
-             };\n\
-             \n\
-             #if ENABLE_MULTI_TARGET\n\
-             /* The backend the compiler is currently addressing.  */\n\
-             const struct target_backend *this_target_backend\n\
-             \x20 = &default_target_backend;\n\
-             #endif\n"
-                .to_string(),
+            include_str!("../../templates/gcc/snippets/p02-registry-definition.cc").to_string(),
         ),
     };
 
@@ -159,9 +128,7 @@ fn skeleton_commit() -> CommitPlan {
             "BACKEND = $(EXTRA_BACKEND_OBJS) libbackend.a main.o libcommon-target.a \\\n",
         ),
         operation: Operation::Replace(
-            "BACKEND = $(EXTRA_BACKEND_OBJS) libbackend.a main.o target-registry.o \\\n\
-             \tlibcommon-target.a \\\n"
-                .to_string(),
+            include_str!("../../templates/gcc/snippets/p02-makefile-backend.txt").to_string(),
         ),
     };
     let add_flags = Edit::Anchored {
@@ -184,9 +151,7 @@ fn skeleton_commit() -> CommitPlan {
             "  $(OBJS-libcommon-target) main.o c-family/cppspec.o \\\n",
         ),
         operation: Operation::Replace(
-            "  $(OBJS-libcommon-target) main.o target-registry.o \\\n\
-             \x20 c-family/cppspec.o \\\n"
-                .to_string(),
+            include_str!("../../templates/gcc/snippets/p02-makefile-host-objs.txt").to_string(),
         ),
     };
 
