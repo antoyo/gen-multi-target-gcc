@@ -27,7 +27,291 @@ impl Phase for Accessors {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![insn_data_commit()])
+        Ok(vec![insn_data_commit(), recognizer_entry_points_commit()])
+    }
+}
+
+/// Commit 2: the generated recognizer entry points — recog, insn_extract,
+/// split_insns and peephole2_insns — become descriptor function pointers,
+/// reached through target_backend_* inline accessors with the few core call
+/// sites converted explicitly. An object-like macro is not usable here:
+/// `recog` is an overloaded C++ name (rtl-ssa declares its own), and
+/// `peephole` is not even emitted for ports without define_peephole
+/// patterns, so it stays direct until the HAVE_*-gate phase.
+fn recognizer_entry_points_commit() -> CommitPlan {
+    let add_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p03c2-backend-h-fields",
+            "  const struct insn_data_d *insn_data;\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p03-backend-h-recog-fields.h")
+                .to_string(),
+        ),
+    };
+
+    let add_accessors = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p03c2-recog-h-accessors",
+            "extern rtx_insn *peephole2_insns (rtx, rtx_insn *, int *);\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p03-recog-accessors.h").to_string(),
+        ),
+    };
+
+    // Explicit call-site conversions in core (ports keep direct calls).
+    let mut edits = vec![add_fields, add_accessors];
+    let mut convert = |id: &'static str, file: &str, needle: &str, count: usize| {
+        let replacement = needle.replacen("recog (", "target_backend_recog (", 1);
+        let replacement = if replacement == needle {
+            needle
+                .replacen("insn_extract (", "target_backend_insn_extract (", 1)
+                .replacen("split_insns (", "target_backend_split_insns (", 1)
+                .replacen("peephole2_insns (", "target_backend_peephole2_insns (", 1)
+        } else {
+            replacement
+        };
+        let anchor = if count == 1 {
+            Anchor::once(id, needle)
+        } else {
+            Anchor::all(id, needle, count)
+        };
+        edits.push(Edit::Anchored {
+            file: file.into(),
+            anchor,
+            operation: Operation::Replace(replacement),
+        });
+    };
+
+    convert(
+        "p03c2-recog-memoized",
+        "gcc/recog.h",
+        "    INSN_CODE (insn) = recog (PATTERN (insn), insn, 0);\n",
+        1,
+    );
+    convert(
+        "p03c2-recog-cc",
+        "gcc/recog.cc",
+        "  int icode = recog (pat, insn,\n",
+        1,
+    );
+    convert(
+        "p03c2-lra-eliminations",
+        "gcc/lra-eliminations.cc",
+        "      int icode = recog (PATTERN (insn), insn, 0);\n",
+        1,
+    );
+    convert(
+        "p03c2-reload1",
+        "gcc/reload1.cc",
+        "\t  int new_icode = recog (PATTERN (insn), insn, 0);\n",
+        1,
+    );
+    convert(
+        "p03c2-gcse-568",
+        "gcc/gcse.cc",
+        "\tif (recog (PATTERN (insn), insn, NULL) >= 0)\n",
+        1,
+    );
+    convert(
+        "p03c2-gcse-934",
+        "gcc/gcse.cc",
+        "  icode = recog (PATTERN (test_insn), test_insn, &num_clobbers);\n",
+        1,
+    );
+    convert(
+        "p03c2-expr-pair",
+        "gcc/expr.cc",
+        "\t    if (recog (pat, insn, &num_clobbers) >= 0)\n",
+        4,
+    );
+    convert(
+        "p03c2-combine-pair",
+        "gcc/combine.cc",
+        "  insn_code_number = recog (pat, insn, &num_clobbers_to_add);\n",
+        2,
+    );
+    convert(
+        "p03c2-lra-extract-pair",
+        "gcc/lra.cc",
+        "      insn_extract (insn);\n",
+        2,
+    );
+    convert(
+        "p03c2-recog-cc-extract",
+        "gcc/recog.cc",
+        "      insn_extract (insn);\n",
+        1,
+    );
+    convert(
+        "p03c2-emit-rtl-split",
+        "gcc/emit-rtl.cc",
+        "  seq = split_insns (pat, trial);\n",
+        1,
+    );
+    convert(
+        "p03c2-combine-split",
+        "gcc/combine.cc",
+        "  ret = split_insns (pattern, insn);\n",
+        1,
+    );
+
+    // Renaming pushes this line past 80 columns; rewrap it.
+    edits.push(Edit::Anchored {
+        file: "gcc/expr.cc".into(),
+        anchor: Anchor::once(
+            "p03c2-expr-4639",
+            "\t  if (! lra_in_progress || recog (PATTERN (ret), ret, 0) >= 0)\n",
+        ),
+        operation: Operation::Replace(
+            "\t  if (! lra_in_progress\n\
+             \t      || target_backend_recog (PATTERN (ret), ret, 0) >= 0)\n"
+                .to_string(),
+        ),
+    });
+
+    // Likewise rewrapped, aligning under the opening parenthesis.
+    edits.push(Edit::Anchored {
+        file: "gcc/recog.cc".into(),
+        anchor: Anchor::once(
+            "p03c2-recog-cc-peephole2",
+            "\t  attempt = peephole2_insns (PATTERN (head), head, &match_len);\n",
+        ),
+        operation: Operation::Replace(
+            "\t  attempt = target_backend_peephole2_insns (PATTERN (head), head,\n\
+             \t\t\t\t\t\t     &match_len);\n"
+                .to_string(),
+        ),
+    });
+
+    let initialize_fields = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p03c2-registry-init",
+            "  &targetm,\n  insn_data\n};\n",
+        ),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p03-registry-init-recog.cc").to_string(),
+        ),
+    };
+    edits.push(initialize_fields);
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the recog, insn_extract, split_insns and peephole2_insns \
+                 fields.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                Some("target_backend_recog"),
+                "New inline accessor; likewise target_backend_insn_extract, \
+                 target_backend_split_insns and target_backend_peephole2_insns.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                Some("recog_memoized"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("insn_invalid_p"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("extract_insn"),
+                "Call target_backend_insn_extract.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("peephole2_optimize"),
+                "Call target_backend_peephole2_insns.",
+            ),
+            LogEntry::new(
+                "gcc/combine.cc",
+                Some("recog_for_combine_1"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/combine.cc",
+                Some("combine_split_insns"),
+                "Call target_backend_split_insns.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("try_split"),
+                "Call target_backend_split_insns.",
+            ),
+            LogEntry::new(
+                "gcc/expr.cc",
+                Some("init_expr_target"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new("gcc/expr.cc", Some("emit_move_insn_1"), "Likewise."),
+            LogEntry::new(
+                "gcc/gcse.cc",
+                Some("compute_can_copy"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/gcse.cc",
+                Some("can_assign_to_reg_without_clobbers_p"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/lra.cc",
+                Some("lra_set_insn_recog_data"),
+                "Call target_backend_insn_extract.",
+            ),
+            LogEntry::new(
+                "gcc/lra.cc",
+                Some("lra_update_insn_recog_data"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/lra-eliminations.cc",
+                Some("process_insn_for_elimination"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("eliminate_regs_in_insn"),
+                "Call target_backend_recog.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Initialize the recognizer fields.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p03-accessors/02-recognizer-entry-points".into(),
+        title: "Route the generated recognizer entry points through the descriptor"
+            .into(),
+        body: vec![
+            "recog, insn_extract, split_insns and peephole2_insns become \
+             function-pointer fields of the backend descriptor, called \
+             through target_backend_* inline accessors; the core call sites \
+             convert explicitly (ports keep calling the generated functions \
+             directly). An object-like macro in the insn_data style is not \
+             usable here: recog is an overloaded C++ name (rtl-ssa declares \
+             its own recog), and identifier rewriting would corrupt those \
+             declarations. peephole stays direct for now: ports without \
+             define_peephole patterns do not emit it, so it can only join \
+             the descriptor together with the HAVE_*-gate rework. \
+             Single-target builds inline the accessors to the direct calls."
+                .to_string(),
+        ],
+        transforms: vec![transform],
     }
 }
 

@@ -1,2 +1,2 @@
-BACKEND = $(EXTRA_BACKEND_OBJS) libbackend.a main.o target-registry.o \
+BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o libbackend.a main.o \
 	libcommon-target.a \
