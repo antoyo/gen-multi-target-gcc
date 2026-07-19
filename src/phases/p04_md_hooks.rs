@@ -53,7 +53,223 @@ impl Phase for MdHooks {
         Ok(vec![
             compare_and_swap_queries_commit(),
             nop_target_insn_commit(),
+            special_attribute_flags_commit(),
         ])
+    }
+}
+
+/// Commit 3: the HAVE_ATTR_* flags of the special attributes (length,
+/// enabled, preferred_for_size, preferred_for_speed). genattr emits them
+/// as constant 0/1 macros meant to be tested with `if', and final.cc and
+/// recog.cc do exactly that, so they route like the entry points: bool
+/// descriptor fields behind macro redefinitions in insn-attr-ops.h, with
+/// zero use-site churn. The two exceptions are recog.cc's pass gates,
+/// which test HAVE_ATTR_length in #if — a descriptor-reading macro
+/// evaluates as 0 there, silently disabling the pass in multi-target
+/// builds — so those convert to runtime tests first (the constant folds
+/// identically in single-target builds). STACK_REGS stays a preprocessor
+/// test in the same gates: it is a type-shaping tm.h macro that belongs
+/// to the p05 superset work. dwarf2out.cc's `#ifdef HAVE_ATTR_length'
+/// stays untouched: it deliberately probes whether some header dragged
+/// insn-attr.h in, and converting it would enable a branch that is dead
+/// on targets where the header never arrives.
+fn special_attribute_flags_commit() -> CommitPlan {
+    let add_flags = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once("p04c3-backend-h-flags", "struct insn_attr_ops\n{\n"),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p04-backend-h-attr-flags.h")
+                .to_string(),
+        ),
+    };
+
+    let extend_comment = Edit::Anchored {
+        file: "gcc/insn-attr-ops.h".into(),
+        anchor: Anchor::once(
+            "p04c3-attr-ops-comment",
+            "   definitions are simply dropped here.  */\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "   definitions are simply dropped here.  The constant\n",
+                "   HAVE_ATTR_* flags of the special attributes are likewise\n",
+                "   captured by the descriptor.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+    let add_undefines = Edit::Anchored {
+        file: "gcc/insn-attr-ops.h".into(),
+        anchor: Anchor::once("p04c3-attr-ops-undefs", "#undef insn_default_length\n"),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p04-attr-ops-flag-undefs.h")
+                .to_string(),
+        ),
+    };
+    let add_defines = Edit::Anchored {
+        file: "gcc/insn-attr-ops.h".into(),
+        anchor: Anchor::once(
+            "p04c3-attr-ops-defines",
+            "#define insn_default_length (this_target_backend->attr_ops.insn_default_length)\n",
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p04-attr-ops-flag-defines.h")
+                .to_string(),
+        ),
+    };
+
+    let convert_split_before_regstack = Edit::Anchored {
+        file: "gcc/recog.cc".into(),
+        anchor: Anchor::once(
+            "p04c3-recog-split-before-regstack",
+            concat!(
+                "#if HAVE_ATTR_length && defined (STACK_REGS)\n",
+                "  /* If flow2 creates new instructions which need splitting\n",
+                "     and scheduling after reload is not done, they might not be\n",
+                "     split until final which doesn't allow splitting\n",
+                "     if HAVE_ATTR_length.  Selective scheduling can result in\n",
+                "     further instructions that need splitting.  */\n",
+                "#ifdef INSN_SCHEDULING\n",
+                "  return !enable_split_before_sched2 () || flag_selective_scheduling2;\n",
+                "#else\n",
+                "  return !enable_split_before_sched2 ();\n",
+                "#endif\n",
+                "#else\n",
+                "  return false;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef STACK_REGS\n",
+                "  if (!HAVE_ATTR_length)\n",
+                "    return false;\n",
+                "  /* If flow2 creates new instructions which need splitting\n",
+                "     and scheduling after reload is not done, they might not be\n",
+                "     split until final which doesn't allow splitting\n",
+                "     if HAVE_ATTR_length.  Selective scheduling can result in\n",
+                "     further instructions that need splitting.  */\n",
+                "#ifdef INSN_SCHEDULING\n",
+                "  return !enable_split_before_sched2 () || flag_selective_scheduling2;\n",
+                "#else\n",
+                "  return !enable_split_before_sched2 ();\n",
+                "#endif\n",
+                "#else\n",
+                "  return false;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+    let convert_split_for_shorten_branches = Edit::Anchored {
+        file: "gcc/recog.cc".into(),
+        anchor: Anchor::once(
+            "p04c3-recog-split-for-shorten",
+            concat!(
+                "#if HAVE_ATTR_length && !defined (STACK_REGS)\n",
+                "      return true;\n",
+                "#else\n",
+                "      return false;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef STACK_REGS\n",
+                "      return false;\n",
+                "#else\n",
+                "      return HAVE_ATTR_length;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let initialize_flags = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p04c3-registry-init",
+            "  {\n    insn_default_length,\n",
+        ),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p04-registry-init-attr-flags.cc")
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            add_flags,
+            extend_comment,
+            add_undefines,
+            add_defines,
+            convert_split_before_regstack,
+            convert_split_for_shorten_branches,
+            initialize_flags,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("insn_attr_ops"),
+                "Add the have_attr_length, have_attr_enabled, \
+                 have_attr_preferred_for_size and \
+                 have_attr_preferred_for_speed flags.",
+            ),
+            LogEntry::new(
+                "gcc/insn-attr-ops.h",
+                None,
+                "Route the HAVE_ATTR_* flags of the special attributes \
+                 through the descriptor.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("pass_split_before_regstack::gate"),
+                "Test HAVE_ATTR_length at run time.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("pass_split_for_shorten_branches::gate"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Initialize the special attribute flags.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p04-md-hooks/03-special-attribute-flags".into(),
+        title: "Route the special insn attribute flags through the descriptor"
+            .into(),
+        body: vec![
+            "HAVE_ATTR_length, HAVE_ATTR_enabled and the two \
+             HAVE_ATTR_preferred_for_* macros are genattr's constant 0/1 \
+             flags for the special attributes, meant to be tested with \
+             `if' rather than `#ifdef'; final.cc and recog.cc consume \
+             them at run time. They become bool fields of the \
+             descriptor's insn_attr_ops block, routed by insn-attr-ops.h \
+             macro redefinitions with no change at the use sites. The \
+             exception is recog.cc's two pass gates, which tested \
+             HAVE_ATTR_length in #if: a descriptor-reading macro \
+             evaluates as 0 in a preprocessor condition, which would \
+             silently disable pass_split_for_shorten_branches in \
+             multi-target builds, so the gates convert to runtime tests \
+             first — in single-target builds the constant folds to \
+             exactly the old behavior for every combination of \
+             HAVE_ATTR_length and STACK_REGS. STACK_REGS itself stays a \
+             preprocessor condition there. dwarf2out.cc's `#ifdef \
+             HAVE_ATTR_length' is deliberately untouched: it probes \
+             whether some header happened to bring insn-attr.h in, and a \
+             conversion would enable a branch that today is dead on \
+             targets where the header never arrives.",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 

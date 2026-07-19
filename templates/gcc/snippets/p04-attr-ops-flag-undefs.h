@@ -1,0 +1,4 @@
+#undef HAVE_ATTR_length
+#undef HAVE_ATTR_enabled
+#undef HAVE_ATTR_preferred_for_size
+#undef HAVE_ATTR_preferred_for_speed
