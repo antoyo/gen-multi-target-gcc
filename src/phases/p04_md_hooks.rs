@@ -1,0 +1,162 @@
+//! Phase p04-md-hooks: retire raw HAVE_*/gen_*/CODE_FOR_* pattern
+//! references in core.
+//!
+//! Core objects reach md pattern knowledge through the HAVE_* macros of
+//! insn-flags.h, which tm.h includes into every host translation unit.
+//! The multi-target core tm.h will not carry insn-flags.h, so each such
+//! reference either becomes an optab query (the optab tables encode the
+//! same pattern-existence-and-condition fact and already route through
+//! the backend descriptor) or the pattern joins target-insns.def and the
+//! reference becomes targetm.have_* / targetm.gen_*.
+//!
+//! Deliberately deferred sites, each because a faithful conversion needs
+//! machinery from a later phase:
+//! - HAVE_conditional_move, HAVE_peephole, HAVE_peephole2: genconfig
+//!   summary flags with no per-pattern equivalent; they join the
+//!   descriptor as generated booleans with the p07 build machinery.
+//! - default_have_speculation_safe_value and gen_blockage: genflags'
+//!   HAVE_* distinguishes "pattern absent" from "condition false", and
+//!   targetm.have_* cannot; the blockage fallback in emit-rtl.cc would
+//!   additionally collide with the generated gen_blockage symbol.
+//! - mode_has_fma in c-cppbuiltin.cc: mentions KFmode under #ifdef, a
+//!   per-target mode name, which needs the p05 superset mode enum.
+//! - cpp_atomic_builtins in c-cppbuiltin.cc: the predefines register from
+//!   lang_hooks.init, which runs before lang_dependent_init_target calls
+//!   init_optabs, so the optab tables are still empty there (verified:
+//!   converting it silently dropped __GCC_HAVE_SYNC_COMPARE_AND_SWAP_*).
+//!   The raw HAVE_ conditions are the only correct source at that point
+//!   in a single-target build; multi-target activation initializes the
+//!   active target's optabs before front-end init, so this converts with
+//!   the p08 activation work.
+//! - The HAVE_cpymem*/HAVE_setmem* unions in defaults.h shape the
+//!   MOVE_RATIO default inside the per-target macro context; they go
+//!   through the p05 macro shims with MOVE_RATIO itself.
+
+use crate::config::Config;
+use crate::engine::anchor::{Anchor, Operation};
+use crate::engine::{Edit, LogEntry, Transform};
+use crate::error::Result;
+use crate::phases::{CommitPlan, Phase};
+
+pub struct MdHooks;
+
+impl Phase for MdHooks {
+    fn id(&self) -> &'static str {
+        "p04-md-hooks"
+    }
+
+    fn title(&self) -> &'static str {
+        "Retire raw pattern references in core"
+    }
+
+    fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
+        Ok(vec![compare_and_swap_queries_commit()])
+    }
+}
+
+/// Commit 1: the compare-and-swap presence test in tree_profiling, which
+/// tests HAVE_{sync,atomic}_compare_and_swap{si,di} with #ifndef
+/// fallbacks. can_compare_and_swap_p (mode, false) computes exactly the
+/// same value (init_all_optabs evaluates the same pattern conditions
+/// that genflags bakes into HAVE_*, and an absent pattern yields
+/// CODE_FOR_nothing), the tables are live long before any IPA pass runs
+/// (init_optabs is called from lang_dependent_init_target during
+/// compiler startup), and the query routes through the backend
+/// descriptor. The same idiom in cpp_atomic_builtins must NOT convert:
+/// see the deferral note above.
+fn compare_and_swap_queries_commit() -> CommitPlan {
+    // optabs-query.h expects enum insn_code to be in scope (its first
+    // include is the generated insn-opinit.h, which uses it undeclared),
+    // so insn-codes.h must accompany it in these rtl-free files.
+    let profile_include = Edit::Anchored {
+        file: "gcc/tree-profile.cc".into(),
+        anchor: Anchor::once("p04c1-profile-include", "#include \"target.h\"\n"),
+        operation: Operation::InsertAfter(
+            "#include \"insn-codes.h\"\n#include \"optabs-query.h\"\n".to_string(),
+        ),
+    };
+    let profile_drop_fallbacks = Edit::Anchored {
+        file: "gcc/tree-profile.cc".into(),
+        anchor: Anchor::once(
+            "p04c1-profile-fallbacks",
+            "#ifndef HAVE_sync_compare_and_swapsi\n\
+             #define HAVE_sync_compare_and_swapsi 0\n\
+             #endif\n\
+             #ifndef HAVE_atomic_compare_and_swapsi\n\
+             #define HAVE_atomic_compare_and_swapsi 0\n\
+             #endif\n\
+             \n\
+             #ifndef HAVE_sync_compare_and_swapdi\n\
+             #define HAVE_sync_compare_and_swapdi 0\n\
+             #endif\n\
+             #ifndef HAVE_atomic_compare_and_swapdi\n\
+             #define HAVE_atomic_compare_and_swapdi 0\n\
+             #endif\n\
+             \n",
+        ),
+        operation: Operation::Delete,
+    };
+    let profile_query = Edit::Anchored {
+        file: "gcc/tree-profile.cc".into(),
+        anchor: Anchor::once(
+            "p04c1-profile-query",
+            concat!(
+                "  bool have_atomic_4\n",
+                "    = HAVE_sync_compare_and_swapsi || HAVE_atomic_compare_and_swapsi;\n",
+                "  bool have_atomic_8\n",
+                "    = HAVE_sync_compare_and_swapdi || HAVE_atomic_compare_and_swapdi;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  bool have_atomic_4 = can_compare_and_swap_p (SImode, false);\n",
+                "  bool have_atomic_8 = can_compare_and_swap_p (DImode, false);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let edits = vec![profile_include, profile_drop_fallbacks, profile_query];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/tree-profile.cc",
+                None,
+                "Include insn-codes.h and optabs-query.h; drop the \
+                 compare-and-swap fallback defines.",
+            ),
+            LogEntry::new(
+                "gcc/tree-profile.cc",
+                Some("tree_profiling"),
+                "Use can_compare_and_swap_p.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p04-md-hooks/01-compare-and-swap-queries".into(),
+        title: "Query the optabs for compare-and-swap presence in tree-profile"
+            .into(),
+        body: vec![
+            "tree_profiling tests whether the target has a compare-and-swap \
+             pattern for the gcov counter modes through the raw \
+             HAVE_{sync,atomic}_compare_and_swap{si,di} macros of \
+             insn-flags.h, with #ifndef fallbacks for ports lacking the \
+             patterns. can_compare_and_swap_p (mode, false) computes \
+             exactly the same value — init_all_optabs evaluates the same \
+             pattern conditions that genflags bakes into HAVE_*, an absent \
+             pattern yields CODE_FOR_nothing, and the tables are \
+             initialized from lang_dependent_init_target long before any \
+             IPA pass runs — and the optab tables route through the \
+             backend descriptor, so the site becomes multi-target-correct \
+             with no new mechanism. The identical idiom in \
+             cpp_atomic_builtins deliberately stays raw: the predefines \
+             register from lang_hooks.init, before init_optabs, where the \
+             optab tables are still empty."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+    }
+}
