@@ -26,7 +26,112 @@ impl Phase for RegistrySkeleton {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![skeleton_commit()])
+        Ok(vec![skeleton_commit(), this_target_backend_commit()])
+    }
+}
+
+/// Commit 2: the `this_target_backend` access point. Multi-target builds get
+/// a real pointer installed at activation; single-target builds compile it to
+/// the address of the sole descriptor (a constant — zero cost), following the
+/// `this_target_recog`/`default_target_recog` precedent from target-globals.
+fn this_target_backend_commit() -> CommitPlan {
+    let declare = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once("p02c2-backend-h-end", "};\n\n#endif\n"),
+        operation: Operation::Replace(
+            "};\n\
+             \n\
+             /* The descriptor of the configured target.  */\n\
+             extern const struct target_backend default_target_backend;\n\
+             \n\
+             #if ENABLE_MULTI_TARGET\n\
+             /* The backend the compiler is currently addressing; installed when\n\
+             \x20  a target is activated.  */\n\
+             extern const struct target_backend *this_target_backend;\n\
+             #else\n\
+             /* A single-target build only ever addresses the configured\n\
+             \x20  target.  */\n\
+             #define this_target_backend (&default_target_backend)\n\
+             #endif\n\
+             \n\
+             #endif\n"
+                .to_string(),
+        ),
+    };
+
+    let define = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p02c2-registry-cc-definition",
+            "static const struct target_backend primary_target_backend =\n\
+             {\n\
+             \x20 TARGET_BACKEND_PRIMARY_TRIPLE,\n\
+             \x20 &targetm\n\
+             };\n",
+        ),
+        operation: Operation::Replace(
+            "const struct target_backend default_target_backend =\n\
+             {\n\
+             \x20 TARGET_BACKEND_PRIMARY_TRIPLE,\n\
+             \x20 &targetm\n\
+             };\n\
+             \n\
+             #if ENABLE_MULTI_TARGET\n\
+             /* The backend the compiler is currently addressing.  */\n\
+             const struct target_backend *this_target_backend\n\
+             \x20 = &default_target_backend;\n\
+             #endif\n"
+                .to_string(),
+        ),
+    };
+
+    let reference = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once("p02c2-registry-cc-array", "  &primary_target_backend\n"),
+        operation: Operation::Replace("  &default_target_backend\n".to_string()),
+    };
+
+    let transform = Transform {
+        edits: vec![declare, define, reference],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("default_target_backend"),
+                "Declare.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("this_target_backend"),
+                "New: a pointer in multi-target builds, the address of \
+                 default_target_backend otherwise.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Rename from primary_target_backend; make extern.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("this_target_backend"),
+                "New.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p02-registry/02-this-target-backend".into(),
+        title: "Add this_target_backend".into(),
+        body: vec![
+            "Core code will reach per-target state through \
+             this_target_backend. In multi-target builds it is a real \
+             pointer, installed when a target is activated; in the default \
+             single-target configuration it compiles to the address of the \
+             sole descriptor, so consumers cost nothing. This follows the \
+             this_target_recog/default_target_recog precedent from \
+             target-globals."
+                .to_string(),
+        ],
+        transforms: vec![transform],
     }
 }
 
