@@ -50,7 +50,124 @@ impl Phase for MdHooks {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![compare_and_swap_queries_commit()])
+        Ok(vec![
+            compare_and_swap_queries_commit(),
+            nop_target_insn_commit(),
+        ])
+    }
+}
+
+/// Commit 2: `nop' joins target-insns.def and the three raw core calls of
+/// gen_nop convert to targetm.gen_nop. The pattern is universal — md.texi
+/// says it "should always be defined", and core already references
+/// gen_nop unconditionally, so a port without it would not link today.
+/// targetm.gen_nop returns the made insn (insnify wraps the bare
+/// pattern), which both emit_insn_after_noloc and the make_insn_raw site
+/// accept directly. This is the last raw generator call in core whose
+/// pattern can join target-insns.def faithfully; the scan's remaining
+/// sites are listed in the module deferral notes plus gen_movxf in
+/// reg-stack.cc (compiled only under STACK_REGS, an x87-specific core
+/// context that the superset-header phase has to sort out).
+fn nop_target_insn_commit() -> CommitPlan {
+    let add_pattern = Edit::Anchored {
+        file: "gcc/target-insns.def".into(),
+        anchor: Anchor::once(
+            "p04c2-target-insns-def",
+            "DEF_TARGET_INSN (nonlocal_goto_receiver, (void))\n",
+        ),
+        operation: Operation::InsertAfter("DEF_TARGET_INSN (nop, (void))\n".to_string()),
+    };
+
+    let convert_unique_locus = Edit::Anchored {
+        file: "gcc/cfgrtl.cc".into(),
+        anchor: Anchor::once(
+            "p04c2-cfgrtl-unique-locus",
+            "  BB_END (a) = emit_insn_after_noloc (gen_nop (), BB_END (a), a);\n",
+        ),
+        operation: Operation::Replace(
+            "  BB_END (a) = emit_insn_after_noloc (targetm.gen_nop (), BB_END (a), a);\n"
+                .to_string(),
+        ),
+    };
+    let convert_reorder_chain = Edit::Anchored {
+        file: "gcc/cfgrtl.cc".into(),
+        anchor: Anchor::once(
+            "p04c2-cfgrtl-reorder-chain",
+            concat!(
+                "\t\tBB_END (nb) = emit_insn_after_noloc (gen_nop (), BB_END (nb),\n",
+                "\t\t\t\t\t\t\t nb);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t\tBB_END (nb) = emit_insn_after_noloc (targetm.gen_nop (),\n",
+                "\t\t\t\t\t\t     BB_END (nb), nb);\n",
+            )
+            .to_string(),
+        ),
+    };
+    let convert_patchable_entry = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p04c2-targhooks-patchable",
+            "  rtx_insn *my_nop = make_insn_raw (gen_nop ());\n",
+        ),
+        operation: Operation::Replace(
+            "  rtx_insn *my_nop = targetm.gen_nop ();\n".to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            add_pattern,
+            convert_unique_locus,
+            convert_reorder_chain,
+            convert_patchable_entry,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-insns.def",
+                Some("nop"),
+                "New targetm instruction pattern.",
+            ),
+            LogEntry::new(
+                "gcc/cfgrtl.cc",
+                Some("emit_nop_for_unique_locus_between"),
+                "Use targetm.gen_nop.",
+            ),
+            LogEntry::new("gcc/cfgrtl.cc", Some("fixup_reorder_chain"), "Likewise."),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_print_patchable_function_entry"),
+                "Use targetm.gen_nop instead of wrapping gen_nop by hand.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p04-md-hooks/02-nop-target-insn".into(),
+        title: "Add nop to target-insns.def".into(),
+        body: vec![
+            "The three remaining raw gen_nop calls in core convert to \
+             targetm.gen_nop. nop is universal — md.texi says the pattern \
+             \"should always be defined\", and core references gen_nop \
+             unconditionally, so a port lacking it would not link today — \
+             which makes targetm.have_nop trivially true everywhere and \
+             the conversion faithful. targetm.gen_nop returns the made \
+             insn rather than the bare pattern: emit_insn_after_noloc \
+             accepts a pre-made insn, and \
+             default_print_patchable_function_entry wanted exactly that \
+             insn, so its make_insn_raw wrapper drops out. With this, \
+             core's remaining references to generated pattern symbols are \
+             the documented deferrals (blockage, speculation_barrier, the \
+             genconfig summary flags, and the STACK_REGS-only gen_movxf \
+             in reg-stack.cc).",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect(),
+        transforms: vec![transform],
+        changes_artifacts: vec!["insn-target-def.h", "target-hooks-def.h"],
     }
 }
 
@@ -158,5 +275,6 @@ fn compare_and_swap_queries_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

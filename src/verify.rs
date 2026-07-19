@@ -336,7 +336,9 @@ pub fn quick(config: &Config, generated_only: bool) -> Result<()> {
     make_all_gcc(config, &build_directory, "quick-build.log")?;
 
     let current = hash_artifacts(&build_directory.join("gcc"))?;
+    let expected_changes = crate::phases::expected_artifact_changes(config)?;
     let mut differing = Vec::new();
+    let mut expected_differing = Vec::new();
     let mut missing = Vec::new();
     let mut identical = 0usize;
     const BINARY_ARTIFACTS: &[&str] = &["cc1", "cc1plus", "xgcc", "cpp", "configargs.h"];
@@ -346,6 +348,9 @@ pub fn quick(config: &Config, generated_only: bool) -> Result<()> {
         }
         match current.get(name) {
             Some(current_hash) if current_hash == baseline_hash => identical += 1,
+            Some(_) if expected_changes.iter().any(|expected| expected == name) => {
+                expected_differing.push(name.clone())
+            }
             Some(_) => differing.push(name.clone()),
             None => missing.push(name.clone()),
         }
@@ -356,6 +361,12 @@ pub fn quick(config: &Config, generated_only: bool) -> Result<()> {
         differing.len(),
         missing.len()
     );
+    if !expected_differing.is_empty() {
+        println!(
+            "expected changes declared by applied commits: {}",
+            expected_differing.join(", ")
+        );
+    }
     if differing.is_empty() && missing.is_empty() {
         println!("quick tier PASSED: all-gcc builds and all baseline artifacts are byte-identical");
         Ok(())

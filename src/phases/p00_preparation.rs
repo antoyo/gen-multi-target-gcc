@@ -71,5 +71,6 @@ fn configure_gtfiles_commit(config: &Config) -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

@@ -317,6 +317,7 @@ fn recognizer_entry_points_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
@@ -488,6 +489,7 @@ fn optab_entry_points_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
@@ -650,6 +652,7 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
              unchanged.".to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
@@ -781,5 +784,6 @@ fn insn_data_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

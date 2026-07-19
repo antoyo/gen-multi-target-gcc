@@ -101,6 +101,7 @@ fn this_target_backend_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
@@ -203,5 +204,6 @@ fn skeleton_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

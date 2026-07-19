@@ -134,6 +134,7 @@ fn enable_option_commit(config: &Config) -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
@@ -211,5 +212,6 @@ fn multi_target_ready_commit() -> CommitPlan {
                 .to_string(),
         ],
         transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

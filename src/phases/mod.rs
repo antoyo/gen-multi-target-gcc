@@ -25,6 +25,10 @@ pub struct CommitPlan {
     /// Free-text paragraphs between the title and the ChangeLog blocks.
     pub body: Vec<String>,
     pub transforms: Vec<Transform>,
+    /// Baseline artifacts this commit legitimately changes in a default
+    /// build (e.g. a target-insns.def entry changes insn-target-def.h).
+    /// The byte-identity tiers accept differences in exactly these.
+    pub changes_artifacts: Vec<&'static str>,
 }
 
 pub trait Phase {
@@ -102,6 +106,30 @@ fn prepare_branch(config: &Config, git: &Git) -> Result<()> {
 }
 
 /// Is the recorded commit still present on the branch?
+/// The union of `changes_artifacts` over every commit that is applied on
+/// the current branch: the byte-identity tiers accept differences in
+/// exactly these baseline artifacts.
+pub fn expected_artifact_changes(config: &Config) -> Result<Vec<String>> {
+    let git = Git::new(&config.gcc_directory);
+    let applied_state = state::load(&state::state_path(config))?;
+    let mut names: Vec<String> = Vec::new();
+    for phase in registry() {
+        for commit_plan in phase.plan(config)? {
+            let state_entry =
+                applied_state.commits.iter().find(|entry| entry.slug == commit_plan.slug);
+            if !already_applied(&git, state_entry) {
+                continue;
+            }
+            for name in &commit_plan.changes_artifacts {
+                if !names.iter().any(|existing| existing == name) {
+                    names.push((*name).to_string());
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
 fn already_applied(git: &Git, state_entry: Option<&AppliedCommit>) -> bool {
     let Some(entry) = state_entry else { return false };
     if entry.sha.is_empty() {
