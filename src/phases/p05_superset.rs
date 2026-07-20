@@ -61,7 +61,257 @@ impl Phase for Superset {
             genmodes_merge_commit(),
             union_header_commit(),
             union_inline_header_commit(),
+            target_mode_tables_commit(),
         ])
+    }
+}
+
+/// Commit 5: the per-target mode value tables. mode-tables.h defines
+/// struct mode_tables — every machmode.h table with per-target values,
+/// at the union numbering, absent modes zero — and the descriptor gains
+/// a null-until-p07 pointer to it. genmodes-merge -d <target> emits one
+/// target's instance as pure context-free data: the wider skip-chain
+/// and double-size walks are replicated per target from the dumped
+/// links, class_narrowest_mode holds the target's narrowest (the union
+/// MIN_MODE_* bounds may name modes the target lacks), and the
+/// per-target init_adjust_machine_modes deliberately stays OUT of the
+/// data: it is name-keyed generated code that the multi-target build
+/// compiles from the target's own genmodes output against the union
+/// enum, in the target's tm context.
+fn target_mode_tables_commit() -> CommitPlan {
+    let new_header = Edit::NewFile {
+        path: "gcc/mode-tables.h".into(),
+        contents: include_str!("../../templates/gcc/mode-tables.h").to_string(),
+    };
+
+    let forward_declare = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once("p05c5-backend-h-forward", "class data_in;\n"),
+        operation: Operation::InsertAfter("struct mode_tables;\n".to_string()),
+    };
+    let add_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p05c5-backend-h-field",
+            "  struct cl_target_option_ops option_ops;\n",
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n",
+                "  /* The target's machine mode value tables at the union\n",
+                "     numbering (mode-tables.h); null outside multi-target\n",
+                "     builds.  */\n",
+                "  const struct mode_tables *mode_tables;\n",
+            )
+            .to_string(),
+        ),
+    };
+    let initialize_field = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p05c5-registry-init",
+            "    cl_target_option_stream_in\n  }\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    cl_target_option_stream_in\n",
+                "  },\n",
+                "\n",
+                "  /* Per-target mode tables exist only in multi-target builds;\n",
+                "     the build glue fills this in.  */\n",
+                "  NULL\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_tables_emission = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c5-tables-emission",
+            concat!(
+                "/* True if MODE is a boolean mode (for the first target that has\n",
+                "   it; divergence shows up in the report as a non-uniform boolean\n",
+                "   property).  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p05-merge-tables-emission.cc")
+                .to_string(),
+        ),
+    };
+
+    let update_usage = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c5-usage",
+            concat!(
+                "   With -h the tool emits the union insn-modes.h, with -i the\n",
+                "   matching insn-modes-inline.h; without either, a report of the\n",
+                "   union.  The emission of the per-target value tables comes with\n",
+                "   the multi-target build integration.\n",
+                "\n",
+                "   Usage: genmodes-merge [-h|-i] <name>=<dump> <name>=<dump> ...  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "   With -h the tool emits the union insn-modes.h, with -i the\n",
+                "   matching insn-modes-inline.h, and with -d <target> the value\n",
+                "   tables of one target at the union numbering (mode-tables.h);\n",
+                "   without a flag, a report of the union.\n",
+                "\n",
+                "   Usage: genmodes-merge [-h|-i|-d <target>] <name>=<dump> ...  */\n",
+            )
+            .to_string(),
+        ),
+    };
+    let parse_flag = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c5-parse-flag",
+            concat!(
+                "  bool emit_header = false, emit_inline = false;\n",
+                "  int first_argument = 1;\n",
+                "  if (argc > 1 && !strcmp (argv[1], \"-h\"))\n",
+                "    {\n",
+                "      emit_header = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  else if (argc > 1 && !strcmp (argv[1], \"-i\"))\n",
+                "    {\n",
+                "      emit_inline = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  if (argc - first_argument < 2)\n",
+                "    fatal (\"usage: %s [-h|-i] <name>=<dump> <name>=<dump> ...\",\n",
+                "\t   progname);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  bool emit_header = false, emit_inline = false;\n",
+                "  std::string tables_target;\n",
+                "  int first_argument = 1;\n",
+                "  if (argc > 1 && !strcmp (argv[1], \"-h\"))\n",
+                "    {\n",
+                "      emit_header = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  else if (argc > 1 && !strcmp (argv[1], \"-i\"))\n",
+                "    {\n",
+                "      emit_inline = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  else if (argc > 2 && !strcmp (argv[1], \"-d\"))\n",
+                "    {\n",
+                "      tables_target = argv[2];\n",
+                "      first_argument = 3;\n",
+                "    }\n",
+                "  if (argc - first_argument < 2)\n",
+                "    fatal (\"usage: %s [-h|-i|-d <target>] <name>=<dump> ...\",\n",
+                "\t   progname);\n",
+            )
+            .to_string(),
+        ),
+    };
+    let dispatch = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c5-dispatch",
+            concat!(
+                "  if (emit_header || emit_inline)\n",
+                "    {\n",
+                "      if (emit_header)\n",
+                "\temit_union_header ();\n",
+                "      else\n",
+                "\temit_union_inline_header ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  if (emit_header || emit_inline || !tables_target.empty ())\n",
+                "    {\n",
+                "      if (emit_header)\n",
+                "\temit_union_header ();\n",
+                "      else if (emit_inline)\n",
+                "\temit_union_inline_header ();\n",
+                "      else\n",
+                "\temit_target_tables (tables_target);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            new_header,
+            forward_declare,
+            add_field,
+            initialize_field,
+            add_tables_emission,
+            update_usage,
+            parse_flag,
+            dispatch,
+        ],
+        log: vec![
+            LogEntry::new("gcc/mode-tables.h", None, "New file."),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("mode_tables"),
+                "Forward-declare.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the mode_tables field.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Initialize mode_tables to null.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_target_tables"),
+                "New, with its row producers.",
+            ),
+            LogEntry::new("gcc/genmodes-merge.cc", Some("main"), "Handle -d."),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/05-target-mode-tables".into(),
+        title: "genmodes-merge: Emit the per-target mode value tables".into(),
+        body: vec![
+            "mode-tables.h defines struct mode_tables — every mode value \
+             table machmode.h declares, holding one target's values at \
+             the union numbering, with absent modes zero — and the \
+             backend descriptor gains a pointer to it, null until the \
+             multi-target build glue fills it in. genmodes-merge -d \
+             <target> emits one target's instance as pure context-free \
+             data: the wider skip-chain and double-size walks are \
+             replicated per target from the dumped links, and \
+             class_narrowest_mode holds the target's own narrowest mode \
+             of each class, since the union MIN_MODE_* bounds may name \
+             modes the target lacks. The target's \
+             init_adjust_machine_modes deliberately stays out of the \
+             data file: it is name-keyed generated code, so the \
+             multi-target build compiles it from the target's own \
+             genmodes output against the union enum, inside the \
+             target's tm context, and activation runs it after copying \
+             the tables. Single-target builds are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // The usage text and the emitted row comments, all inside
+        // string literals.
+        style_allowances: vec![
+            "there should be no space before a left square bracket",
+            "dot, space, space, end of comment",
+        ],
     }
 }
 
