@@ -64,7 +64,98 @@ impl Phase for Superset {
             target_mode_tables_commit(),
             max_hard_registers_commit(),
             target_format_tables_commit(),
+            poly_int_conversion_commit(),
         ])
+    }
+}
+
+/// Commit 8: the poly_int seam. The plan's "checked conversion" already
+/// exists upstream: POLY_INT_CONVERSION gates poly_int's operator C
+/// (gcc_checking_assert (is_constant ())), and coretypes.h enables it
+/// for target code of single-coefficient builds only — core never sees
+/// it, which is exactly the containment the multi-target design needs.
+/// The commit therefore only widens the condition: target code of a
+/// port whose NATIVE coefficient count is 1 keeps the conversion in a
+/// multi-target build whose build-wide count is the maximum (2 with
+/// aarch64), with the assert catching any value that actually uses the
+/// higher coefficients. MT_NATIVE_POLY_COEFFS is defined by the
+/// multi-target build glue in the port's tm context; no current build
+/// defines it, so this is preprocessor-identical everywhere today.
+fn poly_int_conversion_commit() -> CommitPlan {
+    let widen_condition = Edit::Anchored {
+        file: "gcc/coretypes.h".into(),
+        anchor: Anchor::once(
+            "p05c8-condition",
+            concat!(
+                "/* On targets that don't need polynomial offsets, target-specific code\n",
+                "   should be able to treat poly_int like a normal constant, with a\n",
+                "   conversion operator going from the former to the latter.  We also\n",
+                "   allow this for gencondmd.cc for all targets, so that we can treat\n",
+                "   machine_modes as enums without causing build failures.  */\n",
+                "#if (defined (IN_TARGET_CODE) \\\n",
+                "     && (defined (USE_ENUM_MODES) || NUM_POLY_INT_COEFFS == 1))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* On targets that don't need polynomial offsets, target-specific code\n",
+                "   should be able to treat poly_int like a normal constant, with a\n",
+                "   conversion operator going from the former to the latter.  We also\n",
+                "   allow this for gencondmd.cc for all targets, so that we can treat\n",
+                "   machine_modes as enums without causing build failures.  A\n",
+                "   multi-target build uses the maximum coefficient count over the\n",
+                "   enabled targets; the code of a target whose native count is 1\n",
+                "   (MT_NATIVE_POLY_COEFFS, from its tm context) keeps the\n",
+                "   conversion, with the is_constant assertion catching any value\n",
+                "   that actually uses the higher coefficients.  */\n",
+                "#if (defined (IN_TARGET_CODE) \\\n",
+                "     && (defined (USE_ENUM_MODES) \\\n",
+                "\t || NUM_POLY_INT_COEFFS == 1 \\\n",
+                "\t || (defined (MT_NATIVE_POLY_COEFFS) \\\n",
+                "\t     && MT_NATIVE_POLY_COEFFS == 1)))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![widen_condition],
+        log: vec![LogEntry::new(
+            "gcc/coretypes.h",
+            Some("POLY_INT_CONVERSION"),
+            "Keep the conversion for target code whose native coefficient \
+             count is 1 in multi-target builds.",
+        )],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/08-poly-int-conversion".into(),
+        title: "Keep poly_int conversions for single-coefficient target code"
+            .into(),
+        body: vec![
+            "A multi-target build compiles everything with the maximum \
+             NUM_POLY_INT_COEFFS over the enabled targets — 2 once \
+             aarch64 is enabled — but the ports whose native count is 1 \
+             are written with poly_int's implicit conversion to \
+             constants. That conversion already has exactly the needed \
+             semantics: POLY_INT_CONVERSION gates an operator C whose \
+             gcc_checking_assert (is_constant ()) rejects any value that \
+             uses the higher coefficients, and coretypes.h enables it \
+             for target code only, so core never depends on it. Widen \
+             the condition so target code of a port with \
+             MT_NATIVE_POLY_COEFFS == 1 — defined by the multi-target \
+             build in the port's tm context — keeps the conversion under \
+             a wider build-wide count. On such a target every value is \
+             degenerate (the higher coefficients are zero by \
+             construction), so the assertion is a true invariant, not a \
+             restriction. No current build defines the macro, and the \
+             enabled arms of the condition are unchanged, so every \
+             build today is preprocessor-identical."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
