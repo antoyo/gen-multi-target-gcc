@@ -23,10 +23,10 @@ if test $mt_count -gt 0; then
     esac
     multi_target_tags="$multi_target_tags $mt_tag"
     if test x"$mt_triple" = x"$target"; then
-      { echo "mt_triple=\"$target\""
+      { echo "mt_triple='$target'"
 	for mt_variable in $mt_config_variables; do
 	  eval mt_value=\$$mt_variable
-	  echo "mt_${mt_variable}=\"${mt_value}\""
+	  echo "mt_${mt_variable}='${mt_value}'"
 	done; } > mt-config-$mt_tag.sh
     else
       mt_capture_config $mt_triple > mt-config-$mt_tag.sh

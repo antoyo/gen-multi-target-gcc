@@ -29,7 +29,118 @@ impl Phase for MultiTargetBuild {
     }
 
     fn plan(&self, config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![capture_config_commit(config)])
+        Ok(vec![
+            capture_config_commit(config),
+            mode_machinery_commit(),
+        ])
+    }
+}
+
+/// Commit 2: the per-target mode machinery as Makefile rules. Each
+/// enabled target gets a genmodes built against its own modes file
+/// (MT_EXTRA_MODES_FILE overrides the configured target's, stringized
+/// in genmodes.cc so the recipe passes a bare path), its -X dump, and
+/// its insn-modes-data.cc; the union headers and the report come from
+/// genmodes-merge over all dumps. Static pattern rules with the tag as
+/// the stem; everything sits behind ifneq (multi_target_tags,), inert
+/// in single-target builds. The phony mt-check-modes target is the
+/// in-tree mode-merge gate.
+fn mode_machinery_commit() -> CommitPlan {
+    let genmodes_override = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c2-genmodes-override",
+            concat!(
+                "#ifdef EXTRA_MODES_FILE\n",
+                "# define HAVE_EXTRA_MODES 1\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef MT_EXTRA_MODES_FILE\n",
+                "/* A multi-target build compiles one genmodes per enabled target,\n",
+                "   each against its own modes file; the build passes the path\n",
+                "   unquoted.  */\n",
+                "# undef EXTRA_MODES_FILE\n",
+                "# define MT_STRINGIFY_1(path) #path\n",
+                "# define MT_STRINGIFY(path) MT_STRINGIFY_1 (path)\n",
+                "# define EXTRA_MODES_FILE MT_STRINGIFY (MT_EXTRA_MODES_FILE)\n",
+                "#endif\n",
+                "\n",
+                "#ifdef EXTRA_MODES_FILE\n",
+                "# define HAVE_EXTRA_MODES 1\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c2-makefile-rules",
+            concat!(
+                "\t$(SHELL) $(srcdir)/../move-if-change tmp-min-modes.cc ",
+                "min-insn-modes.cc\n",
+                "\t$(STAMP) s-modes-m\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-mode-machinery.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![genmodes_override, add_rules],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("EXTRA_MODES_FILE"),
+                "Honor an MT_EXTRA_MODES_FILE override.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-modes"),
+                "New target, with the per-target genmodes, dump, union and \
+                 value-table rules behind it.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/02-mode-machinery".into(),
+        title: "Build the per-target mode machinery in multi-target builds"
+            .into(),
+        body: vec![
+            "Each enabled target gets its own genmodes, compiled against \
+             the target's modes file from the captured configuration: \
+             MT_EXTRA_MODES_FILE overrides the configured target's \
+             EXTRA_MODES_FILE and is stringized inside genmodes.cc, so \
+             the recipe passes a bare path and no quoting travels \
+             through make and the shell. The target's -X dump, the \
+             union insn-modes.h and insn-modes-inline.h, the union \
+             report and the per-target insn-modes-data.cc files all \
+             become ordinary build products under mt-<tag>/ and \
+             build/mt-<tag>/, written with move-if-change; the phony \
+             mt-check-modes target builds them all and is the in-tree \
+             mode-merge gate. The rules are static pattern rules with \
+             the tag as the stem, sit behind ifneq (multi_target_tags,) \
+             and are inert in single-target builds, where mt-check-modes \
+             only reports that there is nothing to check. Nothing \
+             consumes the union headers yet; the core header swap is a \
+             separate step."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // A function-like macro definition cannot have a space before
+        // its parameter list; the checker flags it anyway.
+        style_allowances: vec![
+            "there should be exactly one space between function name and \
+             parenthesis",
+        ],
     }
 }
 

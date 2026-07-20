@@ -24,9 +24,9 @@ mt_capture_config () {
       tm_file="${tm_file} initfini-array.h"
     fi
     if test x"$dwarf2" = xyes; then tm_file="$tm_file tm-dwarf2.h"; fi
-    echo "mt_triple=\"$1\""
+    echo "mt_triple='$1'"
     for mt_variable in $mt_config_variables; do
       eval mt_value=\$$mt_variable
-      echo "mt_${mt_variable}=\"${mt_value}\""
+      echo "mt_${mt_variable}='${mt_value}'"
     done )
 }

@@ -380,7 +380,7 @@ int
 main (int argc, char **argv)
 {
   progname = argv[0];
-  if (argc < 3)
+  if (argc < 2)
     fatal ("usage: %s <name>=<dump> <name>=<dump> ... > report", progname);
 
   std::vector<std::string> dump_files;
