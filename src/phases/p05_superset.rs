@@ -60,7 +60,255 @@ impl Phase for Superset {
             genmodes_dump_commit(),
             genmodes_merge_commit(),
             union_header_commit(),
+            union_inline_header_commit(),
         ])
+    }
+}
+
+/// Commit 4: emit the union insn-modes-inline.h under -i, closing the
+/// pairing contract commit 3's compile check exposed (the inline header
+/// bakes the CONST_MODE_* constness into function-local externs). A
+/// mode gets an inline fast path only when every contributing target
+/// computes the same value and none adjusts it at run time; everything
+/// else falls to the table. The bytesize-adjustment propagation to
+/// containing modes (genmodes' emit_mode_size_inline) is replicated
+/// from the component links. mode_inner and mode_unit_precision keep
+/// their const externs exactly as genmodes emits them — per-target
+/// link tables need machmode.h's declarations to learn the same
+/// constness story, which belongs to the value-table commit.
+fn union_inline_header_commit() -> CommitPlan {
+    let extract_variance = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c4-variance-extract",
+            concat!(
+                "  /* A property is constant only if no target adjusts it at run time\n",
+                "     and the targets agree on it, since activation installs the active\n",
+                "     target's values.  */\n",
+                "  bool nunits_variant = false, bytesize_variant = false;\n",
+                "  bool alignment_variant = false, ibit_variant = false;\n",
+                "  bool fbit_variant = false;\n",
+                "  for (size_t i = 0; i < union_modes.size (); i++)\n",
+                "    {\n",
+                "      std::string variants = variant_properties (union_modes[i]);\n",
+                "      if (variants.find (\"ncomponents\") != std::string::npos\n",
+                "\t  || variants.find (\"precision\") != std::string::npos)\n",
+                "\tnunits_variant = true;\n",
+                "      if (variants.find (\"bytesize\") != std::string::npos)\n",
+                "\tbytesize_variant = true;\n",
+                "      if (variants.find (\"alignment\") != std::string::npos)\n",
+                "\talignment_variant = true;\n",
+                "      if (variants.find (\"ibit\") != std::string::npos)\n",
+                "\tibit_variant = true;\n",
+                "      if (variants.find (\"fbit\") != std::string::npos)\n",
+                "\tfbit_variant = true;\n",
+                "    }\n",
+                "  printf (\"#define CONST_MODE_NUNITS%s\\n\", nunits_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_PRECISION%s\\n\", nunits_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_SIZE%s\\n\",\n",
+                "\t  bytesize_variant || nunits_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_SIZE%s\\n\", bytesize_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_BASE_ALIGN%s\\n\",\n",
+                "\t  alignment_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_IBIT%s\\n\", ibit_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_FBIT%s\\n\", fbit_variant ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_MASK%s\\n\", nunits_variant ? \"\" : \" const\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* A property is constant only if no target adjusts it at run time\n",
+                "     and the targets agree on it, since activation installs the active\n",
+                "     target's values.  */\n",
+                "  union_variance variance = compute_union_variance ();\n",
+                "  printf (\"#define CONST_MODE_NUNITS%s\\n\", variance.nunits ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_PRECISION%s\\n\",\n",
+                "\t  variance.nunits ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_SIZE%s\\n\",\n",
+                "\t  variance.bytesize || variance.nunits ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_SIZE%s\\n\",\n",
+                "\t  variance.bytesize ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_BASE_ALIGN%s\\n\",\n",
+                "\t  variance.alignment ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_IBIT%s\\n\", variance.ibit ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_FBIT%s\\n\", variance.fbit ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_MASK%s\\n\", variance.nunits ? \"\" : \" const\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_inline_emission = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c4-inline-emission",
+            concat!(
+                "/* True if MODE is a boolean mode (for the first target that has\n",
+                "   it; divergence shows up in the report as a non-uniform boolean\n",
+                "   property).  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p05-merge-inline-emission.cc")
+                .to_string(),
+        ),
+    };
+
+    let update_usage = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c4-usage",
+            concat!(
+                "   With -h the tool emits the union insn-modes.h; without it, a\n",
+                "   report of the union.  The emission of the per-target value\n",
+                "   tables comes with the multi-target build integration.\n",
+                "\n",
+                "   Usage: genmodes-merge [-h] <name>=<dump> <name>=<dump> ...  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "   With -h the tool emits the union insn-modes.h, with -i the\n",
+                "   matching insn-modes-inline.h; without either, a report of the\n",
+                "   union.  The emission of the per-target value tables comes with\n",
+                "   the multi-target build integration.\n",
+                "\n",
+                "   Usage: genmodes-merge [-h|-i] <name>=<dump> <name>=<dump> ...  */\n",
+            )
+            .to_string(),
+        ),
+    };
+    let parse_flag = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c4-parse-flag",
+            concat!(
+                "  bool emit_header = false;\n",
+                "  int first_argument = 1;\n",
+                "  if (argc > 1 && !strcmp (argv[1], \"-h\"))\n",
+                "    {\n",
+                "      emit_header = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  if (argc - first_argument < 2)\n",
+                "    fatal (\"usage: %s [-h] <name>=<dump> <name>=<dump> ...\", progname);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  bool emit_header = false, emit_inline = false;\n",
+                "  int first_argument = 1;\n",
+                "  if (argc > 1 && !strcmp (argv[1], \"-h\"))\n",
+                "    {\n",
+                "      emit_header = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  else if (argc > 1 && !strcmp (argv[1], \"-i\"))\n",
+                "    {\n",
+                "      emit_inline = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  if (argc - first_argument < 2)\n",
+                "    fatal (\"usage: %s [-h|-i] <name>=<dump> <name>=<dump> ...\",\n",
+                "\t   progname);\n",
+            )
+            .to_string(),
+        ),
+    };
+    let rebuild_map_and_dispatch = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c4-dispatch",
+            concat!(
+                "  std::sort (union_modes.begin (), union_modes.end (), union_order);\n",
+                "\n",
+                "  if (emit_header)\n",
+                "    {\n",
+                "      emit_union_header ();\n",
+                "      if (fflush (stdout) || fclose (stdout))\n",
+                "\treturn FATAL_EXIT_CODE;\n",
+                "      return SUCCESS_EXIT_CODE;\n",
+                "    }\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  std::sort (union_modes.begin (), union_modes.end (), union_order);\n",
+                "  /* The sort shuffled the indexes the name map holds.  */\n",
+                "  for (size_t i = 0; i < union_modes.size (); i++)\n",
+                "    union_index_by_name[union_modes[i].name] = i;\n",
+                "\n",
+                "  if (emit_header || emit_inline)\n",
+                "    {\n",
+                "      if (emit_header)\n",
+                "\temit_union_header ();\n",
+                "      else\n",
+                "\temit_union_inline_header ();\n",
+                "      if (fflush (stdout) || fclose (stdout))\n",
+                "\treturn FATAL_EXIT_CODE;\n",
+                "      return SUCCESS_EXIT_CODE;\n",
+                "    }\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            extract_variance,
+            add_inline_emission,
+            update_usage,
+            parse_flag,
+            rebuild_map_and_dispatch,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("union_variance"),
+                "New; extracted from emit_union_header.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_union_inline_header"),
+                "New; likewise union_index_of, unit_index, \
+                 bytesize_adjusted_p, emit_inline_head and emit_inline_tail.",
+            ),
+            LogEntry::new("gcc/genmodes-merge.cc", Some("main"), "Handle -i."),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/04-union-inline-header".into(),
+        title: "genmodes-merge: Emit the union insn-modes-inline.h".into(),
+        body: vec![
+            "insn-modes-inline.h bakes the CONST_MODE_* constness into \
+             function-local extern declarations, so the union insn-modes.h \
+             must be paired with a matching inline header. Under -i the \
+             tool emits it, mirroring genmodes' emit_insn_modes_inline_h: \
+             a mode gets an inline fast path only when every contributing \
+             target computes the same value and none adjusts it at run \
+             time, and everything else falls back to the table, which \
+             activation fills with the active target's values. The \
+             bytesize-adjustment propagation to containing modes is \
+             replicated from the component links. mode_inner and \
+             mode_unit_precision keep their const externs exactly as \
+             genmodes emits them: modes whose links or unit precision \
+             differ between targets simply lose the fast path here, and \
+             teaching machmode.h a constness macro for those tables \
+             belongs to the per-target value-table work. Single-target \
+             builds are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // All inside string literals: the emitted footer and prologue
+        // texts and the usage text.
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+            "there should be no space before a left square bracket",
+            "there should be exactly one space between function name and \
+             parenthesis",
+        ],
     }
 }
 
