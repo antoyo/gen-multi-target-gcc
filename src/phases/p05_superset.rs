@@ -31,6 +31,12 @@
 //!   data, not per-mode union properties.
 //! - aarch64 contributes 104 nunits adjustment expressions (SVE); all
 //!   adjustments dump as text, m68k has none.
+//!
+//! Established by commit 3's compile check: insn-modes-inline.h bakes
+//! the CONST_MODE_* constness into its function-local extern
+//! declarations, so the union insn-modes.h must be paired with a
+//! constness-matched inline header — the merge tool emits it in a
+//! later commit (validated meanwhile with a hand-matched one).
 
 use crate::config::Config;
 use crate::engine::anchor::{Anchor, Operation};
@@ -50,7 +56,306 @@ impl Phase for Superset {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![genmodes_dump_commit(), genmodes_merge_commit()])
+        Ok(vec![
+            genmodes_dump_commit(),
+            genmodes_merge_commit(),
+            union_header_commit(),
+        ])
+    }
+}
+
+/// Commit 3: emit the union insn-modes.h. The dump gains param records
+/// for the four global values the header needs that per-mode records
+/// cannot supply (bits_per_unit, the two MAX_BITSIZE maxima, and
+/// NUM_POLY_INT_COEFFS, which is a modes.def compile-time define);
+/// genmodes-merge learns to read them and, under -h, to emit a union
+/// insn-modes.h that mirrors genmodes' emit_insn_modes_h: class-major
+/// enum in order of first appearance across the dumps (the primary
+/// target's layout leads), the MODE_BOOL carve-out, per-class ranges
+/// and NUM_* defines, CONST_MODE_* constness demoted when any target
+/// adjusts a property or the targets disagree on it, and superset
+/// maxima. The report ordering switches from name order to the same
+/// first-appearance order so both outputs agree.
+fn union_header_commit() -> CommitPlan {
+    let dump_params = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-dump-params",
+            "  printf (\"genmodes-dump 1\\n\");\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p05-genmodes-dump-params.cc")
+                .to_string(),
+        ),
+    };
+
+    let merge_usage = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-merge-usage",
+            concat!(
+                "   For now the tool reports the union; the emission of the union\n",
+                "   headers and the per-target value tables comes with the multi-target\n",
+                "   build integration.\n",
+                "\n",
+                "   Usage: genmodes-merge <name>=<dump> <name>=<dump> ... > report.  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "   With -h the tool emits the union insn-modes.h; without it, a\n",
+                "   report of the union.  The emission of the per-target value\n",
+                "   tables comes with the multi-target build integration.\n",
+                "\n",
+                "   Usage: genmodes-merge [-h] <name>=<dump> <name>=<dump> ...  */\n",
+            )
+            .to_string(),
+        ),
+    };
+    let merge_param_globals = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-merge-globals",
+            "static std::map<std::string, size_t> union_index_by_name;\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p05-merge-param-globals.cc")
+                .to_string(),
+        ),
+    };
+    let merge_first_seen_field = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-first-seen-field",
+            concat!(
+                "struct union_mode\n",
+                "{\n",
+                "  std::string name;\n",
+                "  int cl;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "struct union_mode\n",
+                "{\n",
+                "  std::string name;\n",
+                "  int cl;\n",
+                "  size_t first_seen;\n",
+            )
+            .to_string(),
+        ),
+    };
+    let merge_first_seen_set = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-first-seen-set",
+            concat!(
+                "      union_mode *mode = &union_modes.back ();\n",
+                "      mode->name = name;\n",
+                "      mode->cl = cl;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      union_mode *mode = &union_modes.back ();\n",
+                "      mode->name = name;\n",
+                "      mode->cl = cl;\n",
+                "      mode->first_seen = union_modes.size () - 1;\n",
+            )
+            .to_string(),
+        ),
+    };
+    let merge_param_parse = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-param-parse",
+            concat!(
+                "      else\n",
+                "\tfatal (\"%s:%u: unrecognized record %s\", file, line_number,\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p05-merge-param-parse.cc")
+                .to_string(),
+        ),
+    };
+    let merge_order = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-order",
+            concat!(
+                "/* Order the union class-major, then by name.  The final enum layout is\n",
+                "   decided by the emission step; this order only serves the report.  */\n",
+                "\n",
+                "static bool\n",
+                "union_order (const union_mode &first, const union_mode &second)\n",
+                "{\n",
+                "  if (first.cl != second.cl)\n",
+                "    return first.cl < second.cl;\n",
+                "  return first.name < second.name;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Order the union class-major, then by first appearance across the\n",
+                "   dumps, so the primary target's enum layout leads within every\n",
+                "   class and later targets append.  */\n",
+                "\n",
+                "static bool\n",
+                "union_order (const union_mode &first, const union_mode &second)\n",
+                "{\n",
+                "  if (first.cl != second.cl)\n",
+                "    return first.cl < second.cl;\n",
+                "  return first.first_seen < second.first_seen;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+    let merge_emission = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-emission",
+            "/* Order the union class-major, then by first appearance across the\n",
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p05-merge-header-emission.cc")
+                .to_string(),
+        ),
+    };
+    let merge_main_flag = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-main-flag",
+            concat!(
+                "  progname = argv[0];\n",
+                "  if (argc < 3)\n",
+                "    fatal (\"usage: %s <name>=<dump> <name>=<dump> ... > report\", progname);\n",
+                "\n",
+                "  std::vector<std::string> dump_files;\n",
+                "  for (int i = 1; i < argc; i++)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  progname = argv[0];\n",
+                "  bool emit_header = false;\n",
+                "  int first_argument = 1;\n",
+                "  if (argc > 1 && !strcmp (argv[1], \"-h\"))\n",
+                "    {\n",
+                "      emit_header = true;\n",
+                "      first_argument = 2;\n",
+                "    }\n",
+                "  if (argc - first_argument < 2)\n",
+                "    fatal (\"usage: %s [-h] <name>=<dump> <name>=<dump> ...\", progname);\n",
+                "\n",
+                "  std::vector<std::string> dump_files;\n",
+                "  for (int i = first_argument; i < argc; i++)\n",
+            )
+            .to_string(),
+        ),
+    };
+    let merge_main_dispatch = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c3-main-dispatch",
+            concat!(
+                "  std::sort (union_modes.begin (), union_modes.end (), union_order);\n",
+                "\n",
+                "  printf (\"%lu targets, %lu modes in the union\\n\",\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  std::sort (union_modes.begin (), union_modes.end (), union_order);\n",
+                "\n",
+                "  if (emit_header)\n",
+                "    {\n",
+                "      emit_union_header ();\n",
+                "      if (fflush (stdout) || fclose (stdout))\n",
+                "\treturn FATAL_EXIT_CODE;\n",
+                "      return SUCCESS_EXIT_CODE;\n",
+                "    }\n",
+                "\n",
+                "  printf (\"%lu targets, %lu modes in the union\\n\",\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            dump_params,
+            merge_usage,
+            merge_param_globals,
+            merge_first_seen_field,
+            merge_first_seen_set,
+            merge_param_parse,
+            merge_order,
+            merge_emission,
+            merge_main_flag,
+            merge_main_dispatch,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("emit_mode_dump"),
+                "Dump the global parameters.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("read_dump"),
+                "Read param records.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("union_mode"),
+                "Add the first_seen field; order the union by it.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_union_header"),
+                "New; likewise boolean_mode_p and wrapper_class.",
+            ),
+            LogEntry::new("gcc/genmodes-merge.cc", Some("main"), "Handle -h."),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/03-union-header".into(),
+        title: "genmodes-merge: Emit the union insn-modes.h".into(),
+        body: vec![
+            "The dump gains param records for the four global values the \
+             header needs that per-mode records cannot supply — \
+             bits_per_unit (which must agree between targets), the two \
+             MAX_BITSIZE maxima and NUM_POLY_INT_COEFFS (a modes.def \
+             compile-time define), the latter three merged as superset \
+             maxima. Under -h, genmodes-merge emits a union insn-modes.h \
+             mirroring genmodes' emit_insn_modes_h: a class-major enum \
+             whose modes appear in order of first appearance across the \
+             dumps, so the primary target's layout leads within every \
+             class and later targets append; the MODE_BOOL carve-out; \
+             per-class ranges and NUM_* defines; CONST_MODE_* constness \
+             demoted when any target adjusts the property at run time or \
+             the targets disagree on its value, since activation \
+             installs the active target's values; and the superset \
+             maxima. Within-class enum order is not globally size-sorted \
+             once a later target appends — code that iterates a class in \
+             enum order and assumes monotone sizes is per-target-table \
+             territory, which the value-table emission addresses. \
+             Single-target builds are unchanged: nothing runs either \
+             tool."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // Both inside string literals: the emitted header tail and the
+        // usage text.
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+            "there should be no space before a left square bracket",
+        ],
     }
 }
 
