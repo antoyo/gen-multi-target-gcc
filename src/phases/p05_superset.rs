@@ -62,7 +62,148 @@ impl Phase for Superset {
             union_header_commit(),
             union_inline_header_commit(),
             target_mode_tables_commit(),
+            max_hard_registers_commit(),
         ])
+    }
+}
+
+/// Commit 6: MAX_HARD_REGISTERS. HARD_REG_SET's representation and the
+/// per-register arrays of target_hard_regs are layout shared between
+/// core and every port linked into one binary, so a multi-target build
+/// must size them for the largest enabled target. The new macro
+/// defaults to FIRST_PSEUDO_REGISTER, making single-target builds
+/// preprocessor-identical (validated by byte-identical cc1 binaries);
+/// iteration bounds deliberately stay FIRST_PSEUDO_REGISTER, so the
+/// bits and entries past the active target's registers stay zero and
+/// loops do not slow down.
+fn max_hard_registers_commit() -> CommitPlan {
+    let add_default = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p05c6-defaults",
+            concat!(
+                "#ifndef DWARF_FRAME_REGISTERS\n",
+                "#define DWARF_FRAME_REGISTERS FIRST_PSEUDO_REGISTER\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p05-defaults-max-hard-registers.h"
+            )
+            .to_string(),
+        ),
+    };
+
+    let mut edits = vec![add_default];
+    let mut swap = |id: &'static str, needle: &'static str| {
+        edits.push(Edit::Anchored {
+            file: "gcc/hard-reg-set.h".into(),
+            anchor: Anchor::once(id, needle),
+            operation: Operation::Replace(
+                needle.replace("FIRST_PSEUDO_REGISTER", "MAX_HARD_REGISTERS"),
+            ),
+        });
+    };
+
+    swap(
+        "p05c6-representation",
+        concat!(
+            "#if FIRST_PSEUDO_REGISTER <= HOST_BITS_PER_WIDEST_FAST_INT\n",
+            "\n",
+            "typedef HARD_REG_ELT_TYPE HARD_REG_SET;\n",
+        ),
+    );
+    swap(
+        "p05c6-longs",
+        " ((FIRST_PSEUDO_REGISTER + HOST_BITS_PER_WIDEST_FAST_INT - 1)\t\\\n",
+    );
+    swap(
+        "p05c6-bit-macros",
+        concat!(
+            "#if FIRST_PSEUDO_REGISTER <= HOST_BITS_PER_WIDEST_FAST_INT\n",
+            "\n",
+            "#define SET_HARD_REG_BIT(SET, BIT)  \\\n",
+        ),
+    );
+    swap(
+        "p05c6-global-regs",
+        "extern char global_regs[FIRST_PSEUDO_REGISTER];\n",
+    );
+    swap(
+        "p05c6-fixed-regs",
+        "  char x_fixed_regs[FIRST_PSEUDO_REGISTER];\n",
+    );
+    swap(
+        "p05c6-call-used-regs",
+        "  char x_call_used_regs[FIRST_PSEUDO_REGISTER];\n",
+    );
+    swap(
+        "p05c6-alloc-order",
+        "  int x_reg_alloc_order[FIRST_PSEUDO_REGISTER];\n",
+    );
+    swap(
+        "p05c6-inv-alloc-order",
+        "  int x_inv_reg_alloc_order[FIRST_PSEUDO_REGISTER];\n",
+    );
+    swap(
+        "p05c6-reg-names",
+        "  const char *x_reg_names[FIRST_PSEUDO_REGISTER];\n",
+    );
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new("gcc/defaults.h", Some("MAX_HARD_REGISTERS"), "New."),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("HARD_REG_SET"),
+                "Choose the representation by MAX_HARD_REGISTERS.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("HARD_REG_SET_LONGS"),
+                "Compute from it.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("SET_HARD_REG_BIT"),
+                "Select the single-word implementations by it.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("global_regs"),
+                "Size by MAX_HARD_REGISTERS.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("target_hard_regs"),
+                "Size the per-register arrays by MAX_HARD_REGISTERS.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/06-max-hard-registers".into(),
+        title: "Size HARD_REG_SET by the new MAX_HARD_REGISTERS".into(),
+        body: vec![
+            "HARD_REG_SET's representation and the per-register arrays of \
+             target_hard_regs are layout shared between core and every \
+             port linked into one binary, so a multi-target build must \
+             size them for the largest enabled target: the configure \
+             machinery will define MAX_HARD_REGISTERS as the maximum \
+             FIRST_PSEUDO_REGISTER over the enabled targets. The default \
+             is FIRST_PSEUDO_REGISTER itself, which makes single-target \
+             builds preprocessor-identical to today. Iteration bounds \
+             deliberately stay FIRST_PSEUDO_REGISTER: the bits and \
+             entries past the active target's registers hold zero, and \
+             register loops do not slow down for targets with few \
+             registers."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
