@@ -1,0 +1,11 @@
+	LC_ALL=C ; export LC_ALL ; \
+	if test -n "$(multi_target_triples)"; then \
+	  $(AWK) -f $(srcdir)/opt-gather.awk $(lang_opt_files) \
+	    $(patsubst %, %.urls, $(lang_opt_files)) > tmp-optionlist; \
+	  $(AWK) -f $(srcdir)/opt-gather.awk $(extra_opt_files) \
+	    $(patsubst %, %.urls, $(extra_opt_files)) < /dev/null \
+	    >> tmp-optionlist; \
+	else \
+	  $(AWK) -f $(srcdir)/opt-gather.awk $(ALL_OPT_FILES) \
+	    $(ALL_OPT_URL_FILES) > tmp-optionlist; \
+	fi

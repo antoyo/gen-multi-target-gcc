@@ -29,7 +29,91 @@ impl Phase for Options {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![option_name_order_commit()])
+        Ok(vec![
+            option_name_order_commit(),
+            target_option_block_commit(),
+        ])
+    }
+}
+
+/// Commit 2: the block split itself. In multi-target builds the
+/// optionlist is gathered in two runs — the common and language files,
+/// then the target's files — so the option rows, enum values and tables
+/// follow the block order: common OPT_* enum values become independent
+/// of the target, and find_opt runs through a now nontrivial
+/// cl_option_name_order. No generator changes: commit 1's permutation
+/// absorbs the ordering, URL records ride in the same gather stage as
+/// their .opt files (they merge by sort adjacency), and the per-class
+/// --help listings keep their order because each block is sorted and no
+/// help class spans the blocks. Cross-block duplicate option names
+/// would defeat the adjacent-duplicate merge; the prototype targets
+/// have none (checked: only the Enum/EnumValue/Variable directive
+/// keywords appear on both sides, and directives are order-independent
+/// records, not options).
+///
+/// What this commit does NOT deliver (verified in the self-mode build):
+/// a block-clean struct gcc_options. opth-gen.awk emits Variable-record
+/// members ahead of all option variables, so a target's Variable
+/// members still land inside the common member run. Grouping the
+/// struct by block needs the generator to know the boundary — that is
+/// the next commit, which introduces the marker record.
+fn target_option_block_commit() -> CommitPlan {
+    let split_gather = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p06c2-makefile-gather",
+            concat!(
+                "\tLC_ALL=C ; export LC_ALL ; \\\n",
+                "\t$(AWK) -f $(srcdir)/opt-gather.awk $(ALL_OPT_FILES) ",
+                "$(ALL_OPT_URL_FILES) > tmp-optionlist\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p06-makefile-split-gather.txt")
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![split_gather],
+        log: vec![LogEntry::new(
+            "gcc/Makefile.in",
+            Some("s-options"),
+            "In multi-target builds, gather the target options as their \
+             own block.",
+        )],
+    };
+
+    CommitPlan {
+        slug: "p06-options/02-target-option-block".into(),
+        title: "Gather the target options as their own block in multi-target builds"
+            .into(),
+        body: vec![
+            "A multi-target build keeps the common and language options in \
+             a block whose content and order are identical for every \
+             target, followed by the target's own block. Gathering the two \
+             groups separately produces exactly that list, and the \
+             generated rows and enum values follow: common OPT_* values \
+             no longer depend on the target, and find_opt's binary search \
+             runs through a now nontrivial cl_option_name_order. URL \
+             records ride in the same gather stage as their .opt files, \
+             since they merge with their options by sort adjacency; for \
+             the same reason an option name must not appear in both a \
+             target and a common .opt file, which holds for the in-tree \
+             ports converted so far. The per-class --help listings keep \
+             their order: each block is sorted by name, and no help class \
+             spans the blocks. Single-target builds keep the single \
+             gather run and are unchanged. Two pieces intentionally wait \
+             for the follow-up that records the block boundary as a \
+             marker record: grouping the struct gcc_options members by \
+             block (opth-gen.awk emits Variable-record members ahead of \
+             all option variables, so a target's Variable members still \
+             land among the common members), and the N_COMMON_OPTS \
+             sentinel for the per-target table machinery."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
