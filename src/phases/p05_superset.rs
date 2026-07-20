@@ -50,7 +50,97 @@ impl Phase for Superset {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![genmodes_dump_commit()])
+        Ok(vec![genmodes_dump_commit(), genmodes_merge_commit()])
+    }
+}
+
+/// Commit 2: genmodes-merge, the union computation. It reads the -X
+/// dumps, errors on same-name/different-class modes, classifies every
+/// property of every union mode as uniform or per-target (a runtime
+/// adjustment makes a property per-target even when the static values
+/// agree), and reports the result deterministically. Link chains and
+/// floating point formats are per-target data by design. The emission
+/// of the union headers and per-target value tables follows with the
+/// multi-target build integration; nothing depends on the tool yet, but
+/// it is wired as a gen program so `make build/genmodes-merge` works.
+fn genmodes_merge_commit() -> CommitPlan {
+    let new_tool = Edit::NewFile {
+        path: "gcc/genmodes-merge.cc".into(),
+        contents: include_str!("../../templates/gcc/genmodes-merge.cc").to_string(),
+    };
+
+    let register_gen_program = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p05c2-genprogerr",
+            "genprogerr += $(genprogmd) genrtl modes gtype hooks cfn-macros condmd\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "genprogerr += $(genprogmd) genrtl modes modes-merge gtype hooks \\\n",
+                "\tcfn-macros condmd\n",
+            )
+            .to_string(),
+        ),
+    };
+    let add_dependencies = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p05c2-dependencies",
+            concat!(
+                "build/genmodes.o : genmodes.cc $(BCONFIG_H) $(SYSTEM_H) errors.h\t\t\\\n",
+                "  $(HASHTAB_H) machmode.def $(extra_modes_file)\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "build/genmodes-merge.o : genmodes-merge.cc $(BCONFIG_H) $(SYSTEM_H)\t\\\n",
+                "  errors.h mode-classes.def\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![new_tool, register_gen_program, add_dependencies],
+        log: vec![
+            LogEntry::new("gcc/genmodes-merge.cc", None, "New file."),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("genprogerr"),
+                "Add modes-merge.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("build/genmodes-merge.o"),
+                "New dependencies.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/02-genmodes-merge".into(),
+        title: "Add genmodes-merge, the mode-table union computation".into(),
+        body: vec![
+            "The tool reads the genmodes -X dumps of every enabled target \
+             and computes the union mode table: a mode appearing with two \
+             different classes is a hard error, and every property of \
+             every union mode is classified as uniform — all contributing \
+             targets agree and none adjusts it at run time — or \
+             per-target. The link chains (component, wider, complex) and \
+             the floating point formats are per-target data by design: \
+             the prototype targets already disagree on both (m68k's SF \
+             and DF use the motorola formats statically, and the wider \
+             chains diverge at TI). For now the tool reports the union \
+             deterministically; the emission of the union headers and \
+             the per-target value tables comes with the multi-target \
+             build integration. Nothing depends on it yet — it is wired \
+             as a gen program so the build can produce it on demand."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
