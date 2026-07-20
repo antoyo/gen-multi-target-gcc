@@ -63,7 +63,146 @@ impl Phase for Superset {
             union_inline_header_commit(),
             target_mode_tables_commit(),
             max_hard_registers_commit(),
+            target_format_tables_commit(),
         ])
+    }
+}
+
+/// Commit 7: the per-target floating point format table, the seam the
+/// commit-1 dumps demanded (m68k's SF and DF use the motorola formats
+/// statically, so REAL_MODE_FORMAT is per-target data wholesale).
+/// mode_tables gains real_format_for_mode, indexed exactly as real.h's
+/// global — the union float modes, then the decimal float modes — and
+/// genmodes-merge -d emits it from the dumped format names, which are
+/// the real.cc format symbols. Runtime format adjustments (x86's XF and
+/// BF) keep flowing through the target's init_adjust_machine_modes, as
+/// with genmodes' own static table.
+fn target_format_tables_commit() -> CommitPlan {
+    let forward_declare = Edit::Anchored {
+        file: "gcc/mode-tables.h".into(),
+        anchor: Anchor::once("p05c7-forward", "#define GCC_MODE_TABLES_H\n"),
+        operation: Operation::InsertAfter("\nstruct real_format;\n".to_string()),
+    };
+    let add_member = Edit::Anchored {
+        file: "gcc/mode-tables.h".into(),
+        anchor: Anchor::once(
+            "p05c7-member",
+            concat!(
+                "  /* The target's narrowest mode of each class, not the union's: the\n",
+                "     union MIN_MODE_* bounds may name modes this target lacks.  */\n",
+                "  unsigned short class_narrowest_mode[MAX_MODE_CLASS];\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n",
+                "  /* Indexed as real.h's real_format_for_mode: the float modes,\n",
+                "     then the decimal float modes; null for modes this target\n",
+                "     lacks.  */\n",
+                "  const struct real_format *real_format_for_mode[NUM_MODE_FLOAT\n",
+                "\t\t\t\t\t\t + NUM_MODE_DECIMAL_FLOAT];\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let include_real = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c7-include-real",
+            concat!(
+                "\t  \"#include \\\"coretypes.h\\\"\\n\"\n",
+                "\t  \"#include \\\"mode-tables.h\\\"\\n\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  \"#include \\\"coretypes.h\\\"\\n\"\n",
+                "\t  \"#include \\\"real.h\\\"\\n\"\n",
+                "\t  \"#include \\\"mode-tables.h\\\"\\n\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+    let emit_formats = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p05c7-emit-formats",
+            concat!(
+                "  printf (\"  }\\n};\\n\");\n",
+                "  printf (\"\\n#undef MODE_MASK\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"  },\\n\");\n",
+                "\n",
+                "  printf (\"  /* real_format_for_mode */\\n  {\\n\");\n",
+                "  for (int c = 0; c < MAX_MODE_CLASS; c++)\n",
+                "    {\n",
+                "      if (c != MODE_FLOAT && c != MODE_DECIMAL_FLOAT)\n",
+                "\tcontinue;\n",
+                "      for (size_t i = 0; i < union_modes.size (); i++)\n",
+                "\t{\n",
+                "\t  if (union_modes[i].cl != c)\n",
+                "\t    continue;\n",
+                "\t  const target_mode &record = union_modes[i].per_target[target];\n",
+                "\t  if (record.present && record.format != \"-\"\n",
+                "\t      && record.format != \"0\")\n",
+                "\t    printf (\"    &%s,\\t\\t/* %s */\\n\", record.format.c_str (),\n",
+                "\t\t    union_modes[i].name.c_str ());\n",
+                "\t  else\n",
+                "\t    printf (\"    0,\\t\\t/* %s */\\n\",\n",
+                "\t\t    union_modes[i].name.c_str ());\n",
+                "\t}\n",
+                "    }\n",
+                "  printf (\"  }\\n};\\n\");\n",
+                "  printf (\"\\n#undef MODE_MASK\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![forward_declare, add_member, include_real, emit_formats],
+        log: vec![
+            LogEntry::new("gcc/mode-tables.h", Some("real_format"), "Forward-declare."),
+            LogEntry::new(
+                "gcc/mode-tables.h",
+                Some("mode_tables"),
+                "Add real_format_for_mode.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_target_tables"),
+                "Emit it, and include real.h in the data files.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p05-superset/07-target-format-tables".into(),
+        title: "genmodes-merge: Emit the per-target floating point formats".into(),
+        body: vec![
+            "The prototype targets disagree on floating point formats \
+             statically — m68k's SF and DF use the motorola formats — so \
+             REAL_MODE_FORMAT is per-target data wholesale, not only for \
+             the modes with runtime format adjustments. mode_tables \
+             gains real_format_for_mode, indexed exactly as real.h's \
+             global (the union's float modes, then its decimal float \
+             modes; null for modes the target lacks), and the -d data \
+             files initialize it from the dumped format names, which are \
+             the format symbols of real.cc. Runtime format adjustments, \
+             such as XFmode's on x86, keep flowing through the target's \
+             init_adjust_machine_modes, exactly as they overwrite \
+             genmodes' own static table today. Activation copies the \
+             table like the rest; single-target builds are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // The emitted row comments live inside string literals.
+        style_allowances: vec!["dot, space, space, end of comment"],
     }
 }
 
