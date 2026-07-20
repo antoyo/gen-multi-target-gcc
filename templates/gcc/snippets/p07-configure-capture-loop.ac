@@ -1,0 +1,38 @@
+
+# Capture each enabled target's config.gcc output for the multi-target
+# build machinery.  The primary target's variables are the ones the
+# main configuration just computed (a pristine re-run would lose its
+# legitimate with_* defaults; note that its extra_objs therefore also
+# carries the host objects); secondary targets are sourced in the
+# pristine probe subshell.  The tags name the per-target build
+# directories and generated symbols.
+multi_target_tags=
+if test $mt_count -gt 0; then
+  # The primary is captured exactly once, even when it is itself one of
+  # the enabled targets (the degenerate self-mode configuration).
+  mt_capture_list=$target
+  for mt_triple in $multi_target_triples; do
+    test x"$mt_triple" = x"$target" ||
+      mt_capture_list="$mt_capture_list $mt_triple"
+  done
+  for mt_triple in $mt_capture_list; do
+    mt_tag=`echo $mt_triple | sed -e 's/-.*$//' -e 's/@<:@^a-zA-Z0-9_@:>@/_/g'`
+    case " $multi_target_tags " in
+      *" $mt_tag "*)
+	AC_MSG_ERROR([--enable-multi-target: two targets share the tag $mt_tag]) ;;
+    esac
+    multi_target_tags="$multi_target_tags $mt_tag"
+    if test x"$mt_triple" = x"$target"; then
+      { echo "mt_triple=\"$target\""
+	for mt_variable in $mt_config_variables; do
+	  eval mt_value=\$$mt_variable
+	  echo "mt_${mt_variable}=\"${mt_value}\""
+	done; } > mt-config-$mt_tag.sh
+    else
+      mt_capture_config $mt_triple > mt-config-$mt_tag.sh
+    fi
+    AC_MSG_NOTICE([captured $mt_triple configuration as mt-config-$mt_tag.sh])
+  done
+  multi_target_tags=`echo $multi_target_tags`
+fi
+AC_SUBST(multi_target_tags)
