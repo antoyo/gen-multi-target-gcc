@@ -72,5 +72,6 @@ fn configure_gtfiles_commit(config: &Config) -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }

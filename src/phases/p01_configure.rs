@@ -135,6 +135,7 @@ fn enable_option_commit(config: &Config) -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -213,5 +214,6 @@ fn multi_target_ready_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }

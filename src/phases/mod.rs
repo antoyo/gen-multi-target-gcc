@@ -7,6 +7,7 @@ mod p01_configure;
 mod p02_registry;
 mod p03_accessors;
 mod p04_md_hooks;
+mod p05_superset;
 mod p06_options;
 
 use crate::changelog::{self, ChangeLogLocations};
@@ -30,6 +31,9 @@ pub struct CommitPlan {
     /// build (e.g. a target-insns.def entry changes insn-target-def.h).
     /// The byte-identity tiers accept differences in exactly these.
     pub changes_artifacts: Vec<&'static str>,
+    /// check_GNU_style.py error titles this commit explicitly allows
+    /// (false positives inside string literals).
+    pub style_allowances: Vec<&'static str>,
 }
 
 pub trait Phase {
@@ -48,6 +52,7 @@ pub fn registry() -> Vec<Box<dyn Phase>> {
         Box::new(p03_accessors::Accessors),
         Box::new(p04_md_hooks::MdHooks),
         Box::new(p06_options::Options),
+        Box::new(p05_superset::Superset),
     ]
 }
 
@@ -246,7 +251,8 @@ fn apply_one_commit(
             diff_arguments.push(path);
         }
         let style_diff = crate::shexec::check(git.directory(), "git", &diff_arguments)?;
-        gates::style_gate(config, &commit_plan.slug, &style_diff)?;
+        gates::style_gate(config, &commit_plan.slug, &style_diff,
+                          &commit_plan.style_allowances)?;
     }
 
     let message = changelog::build_message(

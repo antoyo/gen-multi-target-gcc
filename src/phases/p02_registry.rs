@@ -102,6 +102,7 @@ fn this_target_backend_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -205,5 +206,6 @@ fn skeleton_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }

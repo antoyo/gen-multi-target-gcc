@@ -449,6 +449,7 @@ fn target_option_entry_points_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -645,6 +646,7 @@ fn block_boundary_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -726,6 +728,7 @@ fn target_option_block_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -970,5 +973,6 @@ fn option_name_order_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }

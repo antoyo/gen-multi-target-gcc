@@ -270,6 +270,7 @@ fn special_attribute_flags_commit() -> CommitPlan {
         .collect(),
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
@@ -384,6 +385,7 @@ fn nop_target_insn_commit() -> CommitPlan {
         .collect(),
         transforms: vec![transform],
         changes_artifacts: vec!["insn-target-def.h", "target-hooks-def.h"],
+        style_allowances: vec![],
     }
 }
 
@@ -492,5 +494,6 @@ fn compare_and_swap_queries_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
