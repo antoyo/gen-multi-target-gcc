@@ -32,7 +32,204 @@ impl Phase for Options {
         Ok(vec![
             option_name_order_commit(),
             target_option_block_commit(),
+            block_boundary_commit(),
         ])
+    }
+}
+
+/// Commit 3: record the block boundary and group the option state by
+/// block. The gathered list gains a BeginTargetOptions marker record
+/// between the two blocks; opt-read.awk records the boundary from it;
+/// opth-gen.awk and optc-gen.awk emit the struct gcc_options members —
+/// and the positionally matching global_options_init initializers — in
+/// two block passes, so every member of the common block sits at an
+/// offset independent of the target; and options.h defines
+/// N_COMMON_OPTS. Without the marker the split indexes default to the
+/// whole range, the second pass is empty, and the output is
+/// byte-identical, which is the single-target case.
+fn block_boundary_commit() -> CommitPlan {
+    let emit_marker = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p06c3-makefile-marker",
+            concat!(
+                "\t    $(patsubst %, %.urls, $(lang_opt_files)) > tmp-optionlist; \\\n",
+                "\t  $(AWK) -f $(srcdir)/opt-gather.awk $(extra_opt_files) \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t    $(patsubst %, %.urls, $(lang_opt_files)) > tmp-optionlist; \\\n",
+                "\t  echo \"BeginTargetOptions\" >> tmp-optionlist; \\\n",
+                "\t  $(AWK) -f $(srcdir)/opt-gather.awk $(extra_opt_files) \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let initialize_flag = Edit::Anchored {
+        file: "gcc/opt-read.awk".into(),
+        anchor: Anchor::once("p06c3-read-begin", "\tn_enums = 0\n"),
+        operation: Operation::InsertAfter("\thave_target_block = 0\n".to_string()),
+    };
+    let read_marker = Edit::Anchored {
+        file: "gcc/opt-read.awk".into(),
+        anchor: Anchor::once(
+            "p06c3-read-marker",
+            concat!(
+                "\t\telse {\n",
+                "\t\t\tname = opt_args(\"Mask\", $1)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t\telse if ($1 == \"BeginTargetOptions\") {\n",
+                "\t\t\t# A multi-target build gathers the target's .opt\n",
+                "\t\t\t# files as their own block; every record below\n",
+                "\t\t\t# comes from them.\n",
+                "\t\t\tn_first_target_var = n_extra_vars\n",
+                "\t\t\tn_first_target_opt = n_opts\n",
+                "\t\t\thave_target_block = 1\n",
+                "\t\t}\n",
+                "\t\telse {\n",
+                "\t\t\tname = opt_args(\"Mask\", $1)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let group_struct_members = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p06c3-opth-members",
+            include_str!("../../templates/gcc/snippets/p06-opth-gen-members-needle.awk"),
+        ),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p06-opth-gen-block-groups.awk")
+                .to_string(),
+        ),
+    };
+    let group_initializers = Edit::Anchored {
+        file: "gcc/optc-gen.awk".into(),
+        anchor: Anchor::once(
+            "p06c3-optc-initializers",
+            include_str!("../../templates/gcc/snippets/p06-optc-gen-init-needle.awk"),
+        ),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p06-optc-gen-block-groups.awk")
+                .to_string(),
+        ),
+    };
+
+    let capture_common_count = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p06c3-opth-enum-capture",
+            concat!(
+                "enum_value = 0\n",
+                "for (i = 0; i < n_opts; i++) {\n",
+                "\t# Combine the flags of identical switches.  Switches\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "enum_value = 0\n",
+                "n_common_opts = \"\"\n",
+                "for (i = 0; i < n_opts; i++) {\n",
+                "\tif (have_target_block && n_common_opts == \"\" \\\n",
+                "\t    && i >= n_first_target_opt)\n",
+                "\t\tn_common_opts = enum_value\n",
+                "\t# Combine the flags of identical switches.  Switches\n",
+            )
+            .to_string(),
+        ),
+    };
+    let define_common_count = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p06c3-opth-enum-tail",
+            concat!(
+                "print \"  OPT_SPECIAL_input_file\"\n",
+                "print \"};\"\n",
+                "print \"\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "print \"  OPT_SPECIAL_input_file\"\n",
+                "print \"};\"\n",
+                "print \"\"\n",
+                "if (have_target_block) {\n",
+                "\tif (n_common_opts == \"\")\n",
+                "\t\tn_common_opts = enum_value\n",
+                "\tprint \"/* Options from this index on belong to the \" \\\n",
+                "\t      \"target block.  */\"\n",
+                "\tprint \"#define N_COMMON_OPTS \" n_common_opts\n",
+                "\tprint \"\"\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            emit_marker,
+            initialize_flag,
+            read_marker,
+            group_struct_members,
+            group_initializers,
+            capture_common_count,
+            define_common_count,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-options"),
+                "Emit the BeginTargetOptions marker between the two gather \
+                 runs.",
+            ),
+            LogEntry::new(
+                "gcc/opt-read.awk",
+                None,
+                "Record the target block boundary from the marker.",
+            ),
+            LogEntry::new(
+                "gcc/opth-gen.awk",
+                None,
+                "Group the struct gcc_options members by option block; \
+                 define N_COMMON_OPTS for multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/optc-gen.awk",
+                None,
+                "Group the global_options_init initializers to match.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p06-options/03-block-boundary".into(),
+        title: "Group the option state by block and record the boundary".into(),
+        body: vec![
+            "The multi-target gathered option list gains a \
+             BeginTargetOptions marker record between the common block \
+             and the target block, and the generators start using the \
+             boundary: opth-gen.awk emits the struct gcc_options members \
+             in two block passes, so every member of the common block \
+             sits at an offset independent of the target — the invariant \
+             the per-target option tables will rely on — and optc-gen.awk \
+             emits the positionally matching global_options_init \
+             initializers in the same two passes, kept in sync by \
+             construction. options.h additionally defines N_COMMON_OPTS, \
+             the number of option table rows in the common block. \
+             Without the marker the split indexes default to the whole \
+             range, the second pass is empty, and the generated output \
+             is byte-identical: single-target builds are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
