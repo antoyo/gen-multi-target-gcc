@@ -1,0 +1,13 @@
+#endif
+  },
+  {
+    cl_target_option_save,
+    cl_target_option_restore,
+    cl_target_option_print,
+    cl_target_option_print_diff,
+    cl_target_option_eq,
+    cl_target_option_hash,
+    cl_target_option_stream_out,
+    cl_target_option_stream_in
+  }
+};

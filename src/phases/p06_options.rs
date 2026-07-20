@@ -33,7 +33,422 @@ impl Phase for Options {
             option_name_order_commit(),
             target_option_block_commit(),
             block_boundary_commit(),
+            target_option_entry_points_commit(),
         ])
+    }
+}
+
+/// Commit 4: the generated cl_target_option entry points
+/// (options-save.cc) — save, restore, print, print_diff, eq, hash and
+/// the two LTO stream functions — become a cl_target_option_ops block
+/// of the descriptor behind target_backend_* accessors, with the core,
+/// c-family, d and lto call sites converted explicitly. The accessors
+/// live in target-backend.h itself: the natives are declared in the
+/// generated options.h, which every compiled translation unit sees via
+/// tm.h, and the two stream functions are re-declared locally (the
+/// split_insns precedent) so the registry does not need lto-streamer.h.
+/// cl_optimization_* stays direct everywhere: optimization options live
+/// in the common block.
+fn target_option_entry_points_commit() -> CommitPlan {
+    let include_hashtab = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p06c4-backend-h-include",
+            "#include \"insn-codes.h\"\n",
+        ),
+        operation: Operation::InsertAfter("#include \"hashtab.h\"\n".to_string()),
+    };
+    let forward_declare = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once("p06c4-backend-h-forward", "struct target_optabs;\n"),
+        operation: Operation::InsertAfter(
+            concat!(
+                "struct cl_target_option;\n",
+                "struct gcc_options;\n",
+                "struct output_block;\n",
+                "struct bitpack_d;\n",
+                "class data_in;\n",
+            )
+            .to_string(),
+        ),
+    };
+    let add_struct = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p06c4-backend-h-struct",
+            "/* Everything the compiler needs in order to address one built-in\n",
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p06-backend-h-option-ops-struct.h")
+                .to_string(),
+        ),
+    };
+    let add_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p06c4-backend-h-field",
+            "  struct insn_attr_ops attr_ops;\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p06-backend-h-option-ops-field.h")
+                .to_string(),
+        ),
+    };
+    let add_accessors = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once("p06c4-backend-h-accessors", "#endif\n\n#endif\n"),
+        operation: Operation::Replace(
+            format!(
+                "#endif\n{}\n#endif\n",
+                include_str!(
+                    "../../templates/gcc/snippets/p06-backend-h-option-accessors.h"
+                )
+            ),
+        ),
+    };
+    let initialize_fields = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once("p06c4-registry-init", "#endif\n  }\n};\n"),
+        operation: Operation::Replace(
+            include_str!("../../templates/gcc/snippets/p06-registry-init-option-ops.cc")
+                .to_string(),
+        ),
+    };
+
+    let mut edits = vec![
+        include_hashtab,
+        forward_declare,
+        add_struct,
+        add_field,
+        add_accessors,
+        initialize_fields,
+    ];
+    // The consumers include target-backend.h explicitly: unlike the
+    // generated options.h it does not arrive through tm.h.
+    for (id, file) in [
+        ("p06c4-include-tree", "gcc/tree.cc"),
+        ("p06c4-include-print-tree", "gcc/print-tree.cc"),
+        ("p06c4-include-icf", "gcc/ipa-icf.cc"),
+        ("p06c4-include-inline", "gcc/ipa-inline.cc"),
+        ("p06c4-include-lto-out", "gcc/lto-streamer-out.cc"),
+        ("p06c4-include-streamer-out", "gcc/tree-streamer-out.cc"),
+        ("p06c4-include-streamer-in", "gcc/tree-streamer-in.cc"),
+        ("p06c4-include-lto-common", "gcc/lto/lto-common.cc"),
+        ("p06c4-include-c-attribs", "gcc/c-family/c-attribs.cc"),
+        ("p06c4-include-c-pragma", "gcc/c-family/c-pragma.cc"),
+        ("p06c4-include-d-attribs", "gcc/d/d-attribs.cc"),
+    ] {
+        edits.push(Edit::Anchored {
+            file: file.into(),
+            anchor: Anchor::once(id, "#include \"coretypes.h\"\n"),
+            operation: Operation::InsertAfter(
+                "#include \"target-backend.h\"\n".to_string(),
+            ),
+        });
+    }
+
+    let mut convert = |id: &'static str, file: &'static str, needle: &str, new: &str| {
+        edits.push(Edit::Anchored {
+            file: file.into(),
+            anchor: Anchor::once(id, needle),
+            operation: Operation::Replace(new.to_string()),
+        });
+    };
+
+    convert(
+        "p06c4-tree-hash",
+        "gcc/tree.cc",
+        "    return cl_target_option_hash (TREE_TARGET_OPTION (t));\n",
+        "    return target_backend_cl_target_option_hash (TREE_TARGET_OPTION (t));\n",
+    );
+    convert(
+        "p06c4-tree-eq",
+        "gcc/tree.cc",
+        concat!(
+            "    return cl_target_option_eq (TREE_TARGET_OPTION (xt),\n",
+            "\t\t\t\tTREE_TARGET_OPTION (yt));\n",
+        ),
+        concat!(
+            "    return target_backend_cl_target_option_eq (TREE_TARGET_OPTION (xt),\n",
+            "\t\t\t\t\t\tTREE_TARGET_OPTION (yt));\n",
+        ),
+    );
+    convert(
+        "p06c4-tree-save",
+        "gcc/tree.cc",
+        concat!(
+            "  cl_target_option_save (TREE_TARGET_OPTION (cl_target_option_node),\n",
+            "\t\t\t opts, opts_set);\n",
+        ),
+        concat!(
+            "  target_backend_cl_target_option_save\n",
+            "    (TREE_TARGET_OPTION (cl_target_option_node), opts, opts_set);\n",
+        ),
+    );
+    convert(
+        "p06c4-print-tree",
+        "gcc/print-tree.cc",
+        "\t  cl_target_option_print (file, indent + 4, TREE_TARGET_OPTION (node));\n",
+        concat!(
+            "\t  target_backend_cl_target_option_print (file, indent + 4,\n",
+            "\t\t\t\t\t\t TREE_TARGET_OPTION (node));\n",
+        ),
+    );
+    convert(
+        "p06c4-icf-hash",
+        "gcc/ipa-icf.cc",
+        "\t (cl_target_option_hash\n",
+        "\t (target_backend_cl_target_option_hash\n",
+    );
+    convert(
+        "p06c4-icf-eq",
+        "gcc/ipa-icf.cc",
+        "  if (tar1 != tar2 && !cl_target_option_eq (tar1, tar2))\n",
+        "  if (tar1 != tar2 && !target_backend_cl_target_option_eq (tar1, tar2))\n",
+    );
+    convert(
+        "p06c4-icf-print-diff",
+        "gcc/ipa-icf.cc",
+        "\t  cl_target_option_print_diff (dump_file, 2, tar1, tar2);\n",
+        concat!(
+            "\t  target_backend_cl_target_option_print_diff (dump_file, 2, tar1,\n",
+            "\t\t\t\t\t\t      tar2);\n",
+        ),
+    );
+    convert(
+        "p06c4-inline-print-diff",
+        "gcc/ipa-inline.cc",
+        "\t  cl_target_option_print_diff\n",
+        "\t  target_backend_cl_target_option_print_diff\n",
+    );
+    convert(
+        "p06c4-lto-out-hash",
+        "gcc/lto-streamer-out.cc",
+        "    hstate.add_hwi (cl_target_option_hash (TREE_TARGET_OPTION (t)));\n",
+        concat!(
+            "    hstate.add_hwi\n",
+            "      (target_backend_cl_target_option_hash (TREE_TARGET_OPTION (t)));\n",
+        ),
+    );
+    convert(
+        "p06c4-streamer-out",
+        "gcc/tree-streamer-out.cc",
+        "    cl_target_option_stream_out (ob, &bp, TREE_TARGET_OPTION (expr));\n",
+        concat!(
+            "    target_backend_cl_target_option_stream_out (ob, &bp,\n",
+            "\t\t\t\t\t\tTREE_TARGET_OPTION (expr));\n",
+        ),
+    );
+    convert(
+        "p06c4-streamer-in",
+        "gcc/tree-streamer-in.cc",
+        "      cl_target_option_stream_in (data_in, &bp, TREE_TARGET_OPTION (expr));\n",
+        concat!(
+            "      target_backend_cl_target_option_stream_in (data_in, &bp,\n",
+            "\t\t\t\t\t\t TREE_TARGET_OPTION (expr));\n",
+        ),
+    );
+    convert(
+        "p06c4-lto-common-eq",
+        "gcc/lto/lto-common.cc",
+        "    if (!cl_target_option_eq (TREE_TARGET_OPTION (t1), TREE_TARGET_OPTION (t2)))\n",
+        concat!(
+            "    if (!target_backend_cl_target_option_eq (TREE_TARGET_OPTION (t1),\n",
+            "\t\t\t\t\t     TREE_TARGET_OPTION (t2)))\n",
+        ),
+    );
+    convert(
+        "p06c4-c-pragma-restore",
+        "gcc/c-family/c-pragma.cc",
+        concat!(
+            "  cl_target_option_restore (&global_options, &global_options_set,\n",
+            "\t\t\t    TREE_TARGET_OPTION (p->target_binary));\n",
+        ),
+        concat!(
+            "  target_backend_cl_target_option_restore\n",
+            "    (&global_options, &global_options_set,\n",
+            "     TREE_TARGET_OPTION (p->target_binary));\n",
+        ),
+    );
+    for (save_id, restore_old_id, restore_current_id, file) in [
+        (
+            "p06c4-c-attribs-save",
+            "p06c4-c-attribs-restore-old",
+            "p06c4-c-attribs-restore-current",
+            "gcc/c-family/c-attribs.cc",
+        ),
+        (
+            "p06c4-d-attribs-save",
+            "p06c4-d-attribs-restore-old",
+            "p06c4-d-attribs-restore-current",
+            "gcc/d/d-attribs.cc",
+        ),
+    ] {
+        convert(
+            save_id,
+            file,
+            "      cl_target_option_save (&cur_target, &global_options, &global_options_set);\n",
+            concat!(
+                "      target_backend_cl_target_option_save (&cur_target, &global_options,\n",
+                "\t\t\t\t\t    &global_options_set);\n",
+            ),
+        );
+        convert(
+            restore_old_id,
+            file,
+            concat!(
+                "\tcl_target_option_restore (&global_options, &global_options_set,\n",
+                "\t\t\t\t  TREE_TARGET_OPTION (old_target));\n",
+            ),
+            concat!(
+                "\ttarget_backend_cl_target_option_restore\n",
+                "\t  (&global_options, &global_options_set,\n",
+                "\t   TREE_TARGET_OPTION (old_target));\n",
+            ),
+        );
+        convert(
+            restore_current_id,
+            file,
+            concat!(
+                "      cl_target_option_restore (&global_options, &global_options_set,\n",
+                "\t\t\t\t&cur_target);\n",
+            ),
+            concat!(
+                "      target_backend_cl_target_option_restore\n",
+                "\t(&global_options, &global_options_set, &cur_target);\n",
+            ),
+        );
+    }
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new("gcc/target-backend.h", None, "Include hashtab.h."),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("cl_target_option_ops"),
+                "New.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the option_ops field.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend_cl_target_option_save"),
+                "New inline accessor; likewise for restore, print, \
+                 print_diff, eq, hash, stream_out and stream_in.",
+            ),
+            LogEntry::new("gcc/tree.cc", None, "Include target-backend.h."),
+            LogEntry::new(
+                "gcc/tree.cc",
+                Some("cl_option_hasher::hash"),
+                "Call the target_backend_cl_target_option_* accessors.",
+            ),
+            LogEntry::new("gcc/tree.cc", Some("cl_option_hasher::equal"), "Likewise."),
+            LogEntry::new("gcc/tree.cc", Some("build_target_option_node"), "Likewise."),
+            LogEntry::new("gcc/print-tree.cc", None, "Include target-backend.h."),
+            LogEntry::new("gcc/print-tree.cc", Some("print_node"), "Likewise."),
+            LogEntry::new("gcc/ipa-icf.cc", None, "Include target-backend.h."),
+            LogEntry::new("gcc/ipa-icf.cc", Some("sem_function::get_hash"), "Likewise."),
+            LogEntry::new(
+                "gcc/ipa-icf.cc",
+                Some("sem_function::equals_wpa"),
+                "Likewise.",
+            ),
+            LogEntry::new("gcc/ipa-inline.cc", None, "Include target-backend.h."),
+            LogEntry::new(
+                "gcc/ipa-inline.cc",
+                Some("report_inline_failed_reason"),
+                "Likewise.",
+            ),
+            LogEntry::new("gcc/lto-streamer-out.cc", None, "Include target-backend.h."),
+            LogEntry::new("gcc/lto-streamer-out.cc", Some("hash_tree"), "Likewise."),
+            LogEntry::new("gcc/tree-streamer-out.cc", None, "Include target-backend.h."),
+            LogEntry::new(
+                "gcc/tree-streamer-out.cc",
+                Some("streamer_write_tree_bitfields"),
+                "Likewise.",
+            ),
+            LogEntry::new("gcc/tree-streamer-in.cc", None, "Include target-backend.h."),
+            LogEntry::new(
+                "gcc/tree-streamer-in.cc",
+                Some("streamer_read_tree_bitfields"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Initialize the cl_target_option entry points.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-pragma.cc",
+                None,
+                "Include target-backend.h.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-pragma.cc",
+                Some("handle_pragma_pop_options"),
+                "Call the target_backend_cl_target_option_* accessors.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-attribs.cc",
+                None,
+                "Include target-backend.h.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-attribs.cc",
+                Some("handle_optimize_attribute"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/d/d-attribs.cc",
+                None,
+                "Include target-backend.h.",
+            ),
+            LogEntry::new(
+                "gcc/d/d-attribs.cc",
+                Some("d_handle_optimize_attribute"),
+                "Call the target_backend_cl_target_option_* accessors.",
+            ),
+            LogEntry::new(
+                "gcc/lto/lto-common.cc",
+                None,
+                "Include target-backend.h.",
+            ),
+            LogEntry::new(
+                "gcc/lto/lto-common.cc",
+                Some("compare_tree_sccs_1"),
+                "Call the target_backend_cl_target_option_* accessors.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p06-options/04-target-option-entry-points".into(),
+        title: "Route the cl_target_option entry points through the descriptor"
+            .into(),
+        body: vec![
+            "The generated cl_target_option functions of options-save.cc — \
+             save, restore, print, print_diff, eq, hash and the two LTO \
+             stream functions — become a cl_target_option_ops block of \
+             the backend descriptor, called through target_backend_* \
+             inline accessors with the core, c-family, d and lto call \
+             sites converted explicitly. They operate on the target \
+             block of the option state, so a multi-target compiler must \
+             dispatch them per target; cl_optimization_* stays direct \
+             everywhere, since optimization options live in the common \
+             block. The accessors live in target-backend.h: the natives \
+             are declared in the generated options.h, which every \
+             compiled translation unit sees through tm.h, and the two \
+             stream functions are re-declared locally so consumers and \
+             the registry do not need lto-streamer.h. Single-target \
+             builds inline the accessors to the direct calls."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
 
