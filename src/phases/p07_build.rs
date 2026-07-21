@@ -44,6 +44,7 @@ impl Phase for MultiTargetBuild {
             attr_units_commit(),
             preds_units_commit(),
             backend_descriptor_commit(),
+            registry_table_commit(),
         ])
     }
 }
@@ -1288,7 +1289,18 @@ fn insn_units_commit() -> CommitPlan {
             ),
         ),
         operation: Operation::InsertBefore(
-            "  mt_prefix_define (\"insn_data\", \"\");\n".to_string(),
+            concat!(
+                "  mt_prefix_define (\"insn_data\", \"\");\n",
+                "  /* The declaration recog.h provides names the unrenamed ",
+                "array; the\n",
+                "     renamed const definition needs its own, or C++ gives ",
+                "it internal\n",
+                "     linkage.  */\n",
+                "  if (mt_prefix)\n",
+                "    printf (\"extern const struct insn_data_d ",
+                "insn_data[];\\n\");\n",
+            )
+            .to_string(),
         ),
     };
 
@@ -1564,6 +1576,84 @@ fn attr_units_commit() -> CommitPlan {
         ),
     };
 
+    let rename_dfa_tunes = Edit::Anchored {
+        file: "gcc/genattrtab.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattrtab-dfa-tunes",
+            concat!(
+                "\t  fprintf (dfa_file,\n",
+                "\t\t   \"extern int internal_dfa_insn_code_%s ",
+                "(rtx_insn *);\\n\",\n",
+                "\t\t   XSTR (val->value, 0));\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "\t  if (mt_prefix)\n",
+                "\t    fprintf (dfa_file,\n",
+                "\t\t     \"#define internal_dfa_insn_code_%s \"\n",
+                "\t\t     \"%sinternal_dfa_insn_code_%s\\n\",\n",
+                "\t\t     XSTR (val->value, 0), mt_prefix,\n",
+                "\t\t     XSTR (val->value, 0));\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_latency_tunes = Edit::Anchored {
+        file: "gcc/genattrtab.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattrtab-latency-tunes",
+            concat!(
+                "\t  fprintf (latency_file,\n",
+                "\t\t   \"extern int insn_default_latency_%s ",
+                "(rtx_insn *);\\n\",\n",
+                "\t\t   XSTR (val->value, 0));\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "\t  if (mt_prefix)\n",
+                "\t    fprintf (latency_file,\n",
+                "\t\t     \"#define insn_default_latency_%s \"\n",
+                "\t\t     \"%sinsn_default_latency_%s\\n\",\n",
+                "\t\t     XSTR (val->value, 0), mt_prefix,\n",
+                "\t\t     XSTR (val->value, 0));\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_attr_tunes = Edit::Anchored {
+        file: "gcc/genattrtab.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattrtab-attr-tunes",
+            concat!(
+                "\t  fprintf (attr_file,\n",
+                "\t\t   \"extern int internal_dfa_insn_code_%s ",
+                "(rtx_insn *);\\n\"\n",
+                "\t\t   \"extern int insn_default_latency_%s ",
+                "(rtx_insn *);\\n\",\n",
+                "\t\t   XSTR (val->value, 0), XSTR (val->value, 0));\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "\t  if (mt_prefix)\n",
+                "\t    fprintf (attr_file,\n",
+                "\t\t     \"#define internal_dfa_insn_code_%s \"\n",
+                "\t\t     \"%sinternal_dfa_insn_code_%s\\n\"\n",
+                "\t\t     \"#define insn_default_latency_%s \"\n",
+                "\t\t     \"%sinsn_default_latency_%s\\n\",\n",
+                "\t\t     XSTR (val->value, 0), mt_prefix,\n",
+                "\t\t     XSTR (val->value, 0),\n",
+                "\t\t     XSTR (val->value, 0), mt_prefix,\n",
+                "\t\t     XSTR (val->value, 0));\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let rename_length_unit_log = Edit::Anchored {
         file: "gcc/genattrtab.cc".into(),
         anchor: Anchor::once(
@@ -1651,6 +1741,9 @@ fn attr_units_commit() -> CommitPlan {
             rename_delay_slots,
             rename_dfa,
             rename_sched_attrs,
+            rename_dfa_tunes,
+            rename_latency_tunes,
+            rename_attr_tunes,
             rename_length_unit_log,
             pass_flag_to_genattr,
             add_attr_rules,
@@ -1663,6 +1756,11 @@ fn attr_units_commit() -> CommitPlan {
                 "Emit the rename macros when --mt-prefix is given.",
             ),
             LogEntry::new("gcc/genattr.cc", Some("main"), "Likewise."),
+            LogEntry::new(
+                "gcc/genattrtab.cc",
+                Some("make_automaton_attrs"),
+                "Likewise for the per-tune scheduler functions.",
+            ),
             LogEntry::new(
                 "gcc/genattrtab.cc",
                 Some("write_length_unit_log"),
@@ -1704,7 +1802,9 @@ fn attr_units_commit() -> CommitPlan {
              generators and build in the target's context; their runs \
              already pass --mt-prefix, so any generator-side symbol \
              they emit later can join the scheme without rule churn; \
-             genattrtab already uses it for length_unit_log, whose only \
+             genattrtab already uses it for the per-tune scheduler \
+             functions, whose definitions and cross-references span its \
+             three output files, and for length_unit_log, whose only \
              declaration lives in final.cc. \
              The objects join the symbol audit."
                 .to_string(),
@@ -1854,6 +1954,54 @@ fn preds_units_commit() -> CommitPlan {
         ),
     };
 
+    let rename_overload_code_for = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genopinit-overload-code",
+            concat!(
+                "  fprintf (file, \"\\nextern insn_code ",
+                "maybe_code_for_%s (\", oname->name);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (file,\n",
+                "\t     \"#define maybe_code_for_%s ",
+                "%smaybe_code_for_%s\\n\"\n",
+                "\t     \"#define code_for_%s %scode_for_%s\\n\",\n",
+                "\t     oname->name, mt_prefix, oname->name,\n",
+                "\t     oname->name, mt_prefix, oname->name);\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_overload_gen = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genopinit-overload-gen",
+            concat!(
+                "  unsigned HOST_WIDE_INT seen = 0;\n",
+                "  for (overloaded_instance *instance = ",
+                "oname->first_instance->next;\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (file,\n",
+                "\t     \"#define maybe_gen_%s %smaybe_gen_%s\\n\"\n",
+                "\t     \"#define gen_%s %sgen_%s\\n\",\n",
+                "\t     oname->name, mt_prefix, oname->name,\n",
+                "\t     oname->name, mt_prefix, oname->name);\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let pass_flag_to_genpreds = Edit::Anchored {
         file: "gcc/Makefile.in".into(),
         anchor: Anchor::once(
@@ -1939,6 +2087,8 @@ fn preds_units_commit() -> CommitPlan {
             rename_constraints,
             rename_filter,
             rename_opinit,
+            rename_overload_code_for,
+            rename_overload_gen,
             pass_flag_to_genpreds,
             pass_flag_to_genopinit,
             add_preds_rules,
@@ -1953,6 +2103,16 @@ fn preds_units_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/genopinit.cc",
                 Some("main"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("handle_overloaded_code_for"),
+                "Likewise for the parameterized-pattern helpers.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("handle_overloaded_gen"),
                 "Likewise.",
             ),
             LogEntry::new(
@@ -1984,7 +2144,12 @@ fn preds_units_commit() -> CommitPlan {
              that name an object-like macro rather than a symbol. \
              genopinit emits its fixed set — init_all_optabs, \
              raw_optab_handler, swap_optab_enable and the optab \
-             mapping tables — into insn-opinit.h, so insn-opinit.cc \
+             mapping tables — into insn-opinit.h, along with the \
+             parameterized-pattern helpers it declares there: the \
+             maybe_code_for_/maybe_gen_ dispatchers insn-emit.cc \
+             defines, and their inline code_for_/gen_ wrappers, whose \
+             vague-linkage instances would otherwise merge across \
+             targets with target-specific bodies. So insn-opinit.cc \
              and the future per-target descriptor initialization \
              rename consistently. insn-modes-data.cc, whose \
              mt_mode_tables_<tag> symbol genmodes-merge already \
@@ -2236,6 +2401,133 @@ fn backend_descriptor_commit() -> CommitPlan {
              translation units join the per-target build. \
              Single-target builds compile the file once, unchanged in \
              content, as default_target_backend."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // Function-like macro definitions cannot have a space before
+        // the parameter list; the checker flags them anyway.
+        style_allowances: vec![
+            "there should be exactly one space between function name and \
+             parenthesis",
+        ],
+    }
+}
+
+/// Commit 15: the registry table and the first multi-target link.
+/// The Makefile generates mt-backend-list.h from the enabled tags;
+/// target-registry.cc enumerates the mt_backend_<tag> descriptors
+/// through it; and every enabled target's blob joins BACKEND, so the
+/// compiler binaries link all of them. The blob list is spelled out
+/// ahead of the language make fragments, whose link rules expand
+/// BACKEND at read time. Nothing activates yet: this_target_backend
+/// still points at the primary's default descriptor, and behavior is
+/// byte-identical. Only configurations whose enabled targets all
+/// have their port objects can link — self-mode today; full
+/// multi-target links arrive with the per-target port units.
+fn registry_table_commit() -> CommitPlan {
+    let extend_registry = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p07c15-registry-table",
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* The backend the compiler is currently addressing.  */\n",
+                "const struct target_backend *this_target_backend\n",
+                "  = &default_target_backend;\n",
+                "#endif\n",
+                "\n",
+                "const struct target_backend *const ",
+                "target_backend_registry[] =\n",
+                "{\n",
+                "  &default_target_backend\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/p07-registry-mt-table.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let link_blobs = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c15-makefile-link",
+            concat!(
+                "BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o \\\n",
+                "\ttarget-backend-def.o libbackend.a main.o \\\n",
+                "\tlibcommon-target.a \\\n",
+                "\tlibcommon.a $(CPPLIB) $(LIBDECNUMBER)\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-backend-link.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_list_rule = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c15-makefile-list",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-backend-list.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![extend_registry, link_blobs, add_list_rule],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("target_backend_registry"),
+                "Enumerate the enabled targets' descriptors through \
+                 mt-backend-list.h.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_backend_objects"),
+                "New; link every enabled target's blob into BACKEND and \
+                 generate mt-backend-list.h.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/15-registry-table".into(),
+        title: "Register and link each enabled target's backend".into(),
+        body: vec![
+            "The registry table now enumerates the enabled targets' \
+             descriptors: the build writes mt-backend-list.h from the \
+             configured tags, and target-registry.cc expands it twice, \
+             for the extern declarations and for the table entries. \
+             Every enabled target's generated blob and descriptor join \
+             BACKEND, so the compiler binaries link all of them; the \
+             object list is spelled out ahead of the language make \
+             fragments, whose link rules expand BACKEND as they are \
+             read. Nothing activates yet: this_target_backend still \
+             points at the primary's default descriptor, a lookup by \
+             triple finds the primary's default entry first, and \
+             compiler behavior is byte-identical to a single-target \
+             build. A configuration can link only when every enabled \
+             target's port objects are present, which today means the \
+             degenerate self-mode configuration — the multi-target \
+             machinery exercised end to end with the primary target \
+             alone — while full multi-target links arrive with the \
+             per-target port units."
                 .to_string(),
         ],
         transforms: vec![transform],

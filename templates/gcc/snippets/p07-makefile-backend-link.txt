@@ -1,0 +1,20 @@
+
+# In a multi-target build, every enabled target's generated blob and
+# descriptor link into the compiler binaries alongside the primary's
+# own objects.  This list is spelled out here, ahead of the language
+# make fragments whose link rules expand $(BACKEND) as they are read;
+# the per-family variables next to the mt- rules further down mirror
+# it for the mt-check gates.
+ifneq ($(multi_target_tags),)
+mt_backend_objects = $(foreach mt_tag,$(multi_target_tags), \
+	$(INSNEMIT_SPLITS_SEQ:%=mt-$(mt_tag)/insn-emit-%.o) \
+	$(INSNRECOG_SPLITS_SEQ:%=mt-$(mt_tag)/insn-recog-%.o) \
+	mt-$(mt_tag)/insn-extract.o mt-$(mt_tag)/insn-output.o \
+	mt-$(mt_tag)/insn-peep.o mt-$(mt_tag)/insn-enums.o \
+	mt-$(mt_tag)/insn-attrtab.o mt-$(mt_tag)/insn-dfatab.o \
+	mt-$(mt_tag)/insn-latencytab.o mt-$(mt_tag)/insn-automata.o \
+	mt-$(mt_tag)/insn-preds.o mt-$(mt_tag)/insn-opinit.o \
+	mt-$(mt_tag)/insn-modes-data.o \
+	mt-$(mt_tag)/target-backend-def.o)
+BACKEND += $(mt_backend_objects)
+endif

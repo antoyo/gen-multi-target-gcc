@@ -1,0 +1,10 @@
+# The registry enumerates the enabled targets' descriptors through
+# this generated list.
+mt-backend-list.h: Makefile
+	{ for mt_tag in $(multi_target_tags); do \
+	    echo "MT_BACKEND ($$mt_tag)"; \
+	  done; } > tmp-mt-backend-list.h
+	$(SHELL) $(srcdir)/../move-if-change tmp-mt-backend-list.h $@
+
+target-registry.o: mt-backend-list.h
+

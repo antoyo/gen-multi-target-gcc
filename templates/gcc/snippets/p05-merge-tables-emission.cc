@@ -247,6 +247,10 @@ emit_target_tables (const std::string &target_name)
 	"  ((m) >= HOST_BITS_PER_WIDE_INT) \\\n"
 	"   ? HOST_WIDE_INT_M1U \\\n"
 	"   : (HOST_WIDE_INT_1U << (m)) - 1\n");
+  /* C++ gives a const object internal linkage unless it is declared
+     extern first.  */
+  printf ("extern const struct mode_tables mt_mode_tables_%s;\n\n",
+	  target_name.c_str ());
   printf ("const struct mode_tables mt_mode_tables_%s =\n{\n",
 	  target_name.c_str ());
 
