@@ -41,6 +41,7 @@ impl Phase for MultiTargetBuild {
             emit_units_commit(),
             recog_units_commit(),
             insn_units_commit(),
+            attr_units_commit(),
         ])
     }
 }
@@ -1459,6 +1460,251 @@ fn insn_units_commit() -> CommitPlan {
              the cross-build fidelity gate is plain byte-identity \
              modulo the rename lines, and the objects join the symbol \
              audit."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 12: the attribute and DFA units — the insn_attr_ops
+/// surface. genattr gains --mt-prefix and emits the rename macros
+/// into insn-attr.h next to the extern declarations: get_attr_ from
+/// the same attribute walk that emits the prototypes, the four
+/// length entry points, the delay-slot set, and the scheduler
+/// surface in one block ahead of the DFA interface (init_sched_attrs
+/// renames only in the tune-attribute branch; otherwise it is a
+/// function-like stub macro, not a symbol). insn-attrtab.cc,
+/// insn-dfatab.cc, insn-latencytab.cc and insn-automata.cc all
+/// include insn-attr.h, so definitions, declarations and port call
+/// sites rename together. genattrtab and genautomata build per
+/// target; their runs take --mt-prefix so generator-side emissions
+/// can join later without rule churn.
+fn attr_units_commit() -> CommitPlan {
+    let rename_get_attr = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattr-get-attr",
+            "  printf (\"#define HAVE_ATTR_%s 1\\n\", XSTR (attr, 0));\n",
+        ),
+        operation: Operation::InsertAfter(
+            "\n  mt_prefix_define (\"get_attr_\", XSTR (attr, 0));\n"
+                .to_string(),
+        ),
+    };
+
+    let rename_lengths = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattr-lengths",
+            concat!(
+                "      puts (\"\\\n",
+                "extern void shorten_branches (rtx_insn *);\\n\\\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "      mt_prefix_define (\"insn_default_length\", \"\");\n",
+                "      mt_prefix_define (\"insn_min_length\", \"\");\n",
+                "      mt_prefix_define (\"insn_variable_length_p\", \"\");\n",
+                "      mt_prefix_define (\"insn_current_length\", \"\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_delay_slots = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattr-delay",
+            "  printf (\"extern int num_delay_slots (rtx_insn *);\\n\");\n",
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  mt_prefix_define (\"num_delay_slots\", \"\");\n",
+                "  mt_prefix_define (\"eligible_for_delay\", \"\");\n",
+                "  mt_prefix_define (\"const_num_delay_slots\", \"\");\n",
+                "  mt_prefix_define (\"eligible_for_annul_true\", \"\");\n",
+                "  mt_prefix_define (\"eligible_for_annul_false\", \"\");\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_dfa = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattr-dfa",
+            "      /* Interface itself: */\n",
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-genattr-dfa-renames.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_sched_attrs = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattr-sched-attrs",
+            concat!(
+                "\t  printf (\"/* Initialize fn pointers for ",
+                "internal_dfa_insn_code\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            "\t  mt_prefix_define (\"init_sched_attrs\", \"\");\n"
+                .to_string(),
+        ),
+    };
+
+    let rename_length_unit_log = Edit::Anchored {
+        file: "gcc/genattrtab.cc".into(),
+        anchor: Anchor::once(
+            "p07c12-genattrtab-length-unit-log",
+            concat!(
+                "  fprintf (outf, \"EXPORTED_CONST int length_unit_log ",
+                "= %u;\\n\", length_unit_log);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (outf, \"#define length_unit_log ",
+                "%slength_unit_log\\n\",\n",
+                "\t     mt_prefix);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pass_flag_to_genattr = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c12-makefile-genattr-run",
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genattr$(build_exeext) ",
+                "$(srcdir)/common.md \\\n",
+                "\t  $(srcdir)/config/$$mt_md_file ",
+                "mt-$*/insn-conditions.md \\\n",
+                "\t  > tmp-mt-$*-attr.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genattr$(build_exeext) ",
+                "--mt-prefix=mt_$*_ \\\n",
+                "\t  $(srcdir)/common.md $(srcdir)/config/$$mt_md_file \\\n",
+                "\t  mt-$*/insn-conditions.md > tmp-mt-$*-attr.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_attr_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c12-makefile-attr-units",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-attr-units.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let extend_audit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c12-makefile-audit",
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects) $(mt_attr_unit_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            rename_get_attr,
+            rename_lengths,
+            rename_delay_slots,
+            rename_dfa,
+            rename_sched_attrs,
+            rename_length_unit_log,
+            pass_flag_to_genattr,
+            add_attr_rules,
+            extend_audit,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genattr.cc",
+                Some("gen_attr"),
+                "Emit the rename macros when --mt-prefix is given.",
+            ),
+            LogEntry::new("gcc/genattr.cc", Some("main"), "Likewise."),
+            LogEntry::new(
+                "gcc/genattrtab.cc",
+                Some("write_length_unit_log"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "Pass --mt-prefix to the per-target genattr run; run \
+                 genattrtab and genautomata per enabled target, compile \
+                 the attribute and DFA units and include them in the \
+                 symbol audit.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/12-attr-units".into(),
+        title: "Compile each target's attribute and DFA units in \
+                multi-target builds"
+            .into(),
+        body: vec![
+            "The generated attribute and scheduler units — \
+             insn-attrtab.cc, insn-dfatab.cc, insn-latencytab.cc and \
+             insn-automata.cc — complete the per-target compilation of \
+             the insn_attr_ops surface. genattr now emits the rename \
+             macros into insn-attr.h, next to the extern declarations: \
+             the get_attr_ functions from the same attribute walk that \
+             emits their prototypes, the four length entry points, the \
+             delay-slot set, and the scheduler surface in one block \
+             ahead of the DFA interface. init_sched_attrs is renamed \
+             only in the tune-attribute branch; without a tune \
+             attribute it is a function-like stub macro, not a symbol. \
+             All four generated units include insn-attr.h, so the \
+             definitions, the declarations and every port call site \
+             rename together, and targets whose insn-attr.h defines \
+             the attribute stub macros emit no symbol and rename \
+             nothing. genattrtab and genautomata are rtl-reading \
+             generators and build in the target's context; their runs \
+             already pass --mt-prefix, so any generator-side symbol \
+             they emit later can join the scheme without rule churn; \
+             genattrtab already uses it for length_unit_log, whose only \
+             declaration lives in final.cc. \
+             The objects join the symbol audit."
                 .to_string(),
         ],
         transforms: vec![transform],
