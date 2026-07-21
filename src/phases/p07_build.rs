@@ -43,6 +43,7 @@ impl Phase for MultiTargetBuild {
             insn_units_commit(),
             attr_units_commit(),
             preds_units_commit(),
+            backend_descriptor_commit(),
         ])
     }
 }
@@ -2002,6 +2003,249 @@ fn preds_units_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 14: the per-target backend descriptors. The descriptor
+/// definition moves out of target-registry.cc into
+/// target-backend-def.cc: fixed text of native entry-point names,
+/// which a single-target build compiles once as
+/// default_target_backend, and a multi-target build compiles once
+/// per enabled target inside the target's header context — the
+/// generated headers rename everything they declare, and
+/// MT_BACKEND_PREFIX (the same string the generators were given)
+/// renames the fixed surface whose macros are local to the generated
+/// translation units (insn_data, recog, insn_extract, split_insns,
+/// peephole2_insns). No generator program needed: the rename scheme
+/// makes one source file serve every target. The mode_tables field
+/// is wired per target here (mt_mode_tables_<tag>); targetm and the
+/// cl_target_option entry points bind properly when the port and
+/// options translation units land.
+fn backend_descriptor_commit() -> CommitPlan {
+    let new_descriptor_file = Edit::NewFile {
+        path: "gcc/target-backend-def.cc".into(),
+        contents: include_str!("../../templates/gcc/target-backend-def.cc")
+            .to_string(),
+    };
+
+    let trim_includes = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p07c14-registry-includes",
+            concat!(
+                "#include \"backend.h\"\n",
+                "#include \"rtl.h\"\n",
+                "#include \"insn-config.h\"\n",
+                "#include \"recog.h\"\n",
+                "#include \"insn-attr.h\"\n",
+                "#include \"memmodel.h\"\n",
+                "#include \"optabs.h\"\n",
+                "#include \"target.h\"\n",
+                "#include \"target-registry.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            "#include \"target-registry.h\"\n".to_string(),
+        ),
+    };
+
+    let move_descriptor = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p07c14-registry-descriptor",
+            include_str!(
+                "../../templates/gcc/snippets/p07-registry-descriptor-anchor.cc"
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The descriptor of the configured target lives in\n",
+                "   target-backend-def.cc; a multi-target build compiles ",
+                "that file\n",
+                "   once per enabled target.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_to_host_objects = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c14-makefile-host-objs",
+            "  $(OBJS-libcommon-target) main.o target-registry.o \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  $(OBJS-libcommon-target) main.o target-registry.o \\\n",
+                "  target-backend-def.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_to_backend = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c14-makefile-backend",
+            concat!(
+                "BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o ",
+                "libbackend.a main.o \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o \\\n",
+                "\ttarget-backend-def.o libbackend.a main.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let move_triple_define = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c14-makefile-triple",
+            concat!(
+                "CFLAGS-target-registry.o += ",
+                "-DTARGET_BACKEND_PRIMARY_TRIPLE=\"\\\"$(target)\\\"\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "CFLAGS-target-backend-def.o += ",
+                "-DTARGET_BACKEND_PRIMARY_TRIPLE=\"\\\"$(target)\\\"\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_descriptor_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c14-makefile-descriptors",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-backend-def.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let extend_audit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c14-makefile-audit",
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects) $(mt_attr_unit_objects) \\\n",
+                "  $(mt_final_unit_objects)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects) $(mt_attr_unit_objects) \\\n",
+                "  $(mt_final_unit_objects) $(mt_backend_descriptor_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            new_descriptor_file,
+            trim_includes,
+            move_descriptor,
+            add_to_host_objects,
+            add_to_backend,
+            move_triple_define,
+            add_descriptor_rules,
+            extend_audit,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "New file; the descriptor definition moves here from \
+                 target-registry.cc.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("default_target_backend"),
+                "Move to target-backend-def.cc.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("ALL_HOST_BACKEND_OBJS"),
+                "Add target-backend-def.o.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("BACKEND"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("CFLAGS-target-backend-def.o"),
+                "Move the primary triple define here from \
+                 target-registry.o.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "Compile each enabled target's descriptor and include it \
+                 in the audit.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/14-backend-descriptors".into(),
+        title: "Compile one backend descriptor per target in multi-target \
+                builds"
+            .into(),
+        body: vec![
+            "The backend descriptor definition moves out of \
+             target-registry.cc into its own translation unit, \
+             target-backend-def.cc, because it is exactly the file a \
+             multi-target build must compile once per enabled target: \
+             fixed text naming the native entry points, compiled \
+             inside the target's header context, where the generated \
+             headers rename everything they declare into the target's \
+             namespace. The fixed surface whose rename macros are \
+             local to the generated translation units — insn_data, \
+             recog, insn_extract, split_insns, peephole2_insns — \
+             renames through MT_BACKEND_PREFIX, the same prefix string \
+             the generators were given, so the descriptor and the \
+             definitions agree by construction and the symbol audit \
+             would catch any divergence. No generator program is \
+             needed; the rename scheme makes one source file serve \
+             every target, exporting exactly one symbol, \
+             mt_backend_<tag>. The per-target mode tables land in the \
+             descriptor here (mt_mode_tables_<tag>, from \
+             insn-modes-data.cc); the target vector and the \
+             cl_target_option entry points still name the primary's \
+             symbols and bind properly when the port and options \
+             translation units join the per-target build. \
+             Single-target builds compile the file once, unchanged in \
+             content, as default_target_backend."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // Function-like macro definitions cannot have a space before
+        // the parameter list; the checker flags them anyway.
+        style_allowances: vec![
+            "there should be exactly one space between function name and \
+             parenthesis",
+        ],
     }
 }
 

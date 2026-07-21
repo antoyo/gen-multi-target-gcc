@@ -446,8 +446,12 @@ fn target_option_entry_points_commit() -> CommitPlan {
              are declared in the generated options.h, which every \
              compiled translation unit sees through tm.h, and the two \
              stream functions are re-declared locally so consumers and \
-             the registry do not need lto-streamer.h. Single-target \
-             builds inline the accessors to the direct calls."
+             the registry do not need lto-streamer.h. The descriptor \
+             fields carry an x_ prefix, like the insn_attr_ops fields: \
+             options.h will rename these names in multi-target builds, \
+             and it arrives ahead of every other header through tm.h. \
+             Single-target builds inline the accessors to the direct \
+             calls."
                 .to_string(),
         ],
         transforms: vec![transform],

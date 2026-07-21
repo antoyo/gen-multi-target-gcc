@@ -1,0 +1,20 @@
+# Each enabled target's backend descriptor: the shared source file
+# compiled inside the target's header context, where the generated
+# headers rename every entry point they declare, and MT_BACKEND_PREFIX
+# — the same prefix the generators were given — renames the fixed
+# surface whose macros live inside the generated translation units.
+$(multi_target_tags:%=mt-%/target-backend-def.o): \
+  mt-%/target-backend-def.o: $(srcdir)/target-backend-def.cc \
+  mt-config-%.sh $(CONFIG_H) tree-check.h all-tree.def gtype-desc.h \
+  genrtl.h $(mt_target_code_prerequisites)
+	. ./mt-config-$*.sh; \
+	$(COMPILER) -c $(ALL_COMPILERFLAGS) -I mt-$* $(ALL_CPPFLAGS) \
+	  -DMT_BACKEND_PREFIX=mt_$*_ \
+	  -DMT_BACKEND_SYMBOL=mt_backend_$* \
+	  -DMT_BACKEND_TRIPLE="\"$$mt_triple\"" \
+	  -DMT_BACKEND_MODE_TABLES=mt_mode_tables_$* \
+	  -o $@ $<
+
+mt_backend_descriptor_objects = \
+	$(multi_target_tags:%=mt-%/target-backend-def.o)
+

@@ -34,7 +34,7 @@ target_backend_cl_target_option_save (struct cl_target_option *ptr,
 				      struct gcc_options *opts_set)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_save (ptr, opts,
+  this_target_backend->option_ops.x_cl_target_option_save (ptr, opts,
 							 opts_set);
 #else
   cl_target_option_save (ptr, opts, opts_set);
@@ -47,7 +47,7 @@ target_backend_cl_target_option_restore (struct gcc_options *opts,
 					 struct cl_target_option *ptr)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_restore (opts, opts_set,
+  this_target_backend->option_ops.x_cl_target_option_restore (opts, opts_set,
 							    ptr);
 #else
   cl_target_option_restore (opts, opts_set, ptr);
@@ -59,7 +59,7 @@ target_backend_cl_target_option_print (FILE *file, int indent,
 				       struct cl_target_option *ptr)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_print (file, indent, ptr);
+  this_target_backend->option_ops.x_cl_target_option_print (file, indent, ptr);
 #else
   cl_target_option_print (file, indent, ptr);
 #endif
@@ -71,7 +71,7 @@ target_backend_cl_target_option_print_diff (FILE *file, int indent,
 					    struct cl_target_option *ptr2)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_print_diff (file, indent,
+  this_target_backend->option_ops.x_cl_target_option_print_diff (file, indent,
 							       ptr1, ptr2);
 #else
   cl_target_option_print_diff (file, indent, ptr1, ptr2);
@@ -83,7 +83,7 @@ target_backend_cl_target_option_eq (const struct cl_target_option *ptr1,
 				    const struct cl_target_option *ptr2)
 {
 #if ENABLE_MULTI_TARGET
-  return this_target_backend->option_ops.cl_target_option_eq (ptr1, ptr2);
+  return this_target_backend->option_ops.x_cl_target_option_eq (ptr1, ptr2);
 #else
   return cl_target_option_eq (ptr1, ptr2);
 #endif
@@ -93,7 +93,7 @@ inline hashval_t
 target_backend_cl_target_option_hash (const struct cl_target_option *ptr)
 {
 #if ENABLE_MULTI_TARGET
-  return this_target_backend->option_ops.cl_target_option_hash (ptr);
+  return this_target_backend->option_ops.x_cl_target_option_hash (ptr);
 #else
   return cl_target_option_hash (ptr);
 #endif
@@ -105,7 +105,7 @@ target_backend_cl_target_option_stream_out (struct output_block *block,
 					    struct cl_target_option *ptr)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_stream_out (block,
+  this_target_backend->option_ops.x_cl_target_option_stream_out (block,
 							       bitpack, ptr);
 #else
   cl_target_option_stream_out (block, bitpack, ptr);
@@ -118,7 +118,7 @@ target_backend_cl_target_option_stream_in (class data_in *data_in,
 					   struct cl_target_option *ptr)
 {
 #if ENABLE_MULTI_TARGET
-  this_target_backend->option_ops.cl_target_option_stream_in (data_in,
+  this_target_backend->option_ops.x_cl_target_option_stream_in (data_in,
 							      bitpack, ptr);
 #else
   cl_target_option_stream_in (data_in, bitpack, ptr);

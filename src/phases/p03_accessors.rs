@@ -313,7 +313,9 @@ fn recognizer_entry_points_commit() -> CommitPlan {
              declarations. peephole stays direct for now: ports without \
              define_peephole patterns do not emit it, so it can only join \
              the descriptor together with the HAVE_*-gate rework. \
-             Single-target builds inline the accessors to the direct calls."
+             Single-target builds inline the accessors to the direct calls. The descriptor fields carry an x_ prefix, like the insn_attr_ops \
+             fields: insn-opinit.h renames these names in multi-target \
+             builds and reaches many consumers through optabs.h."
                 .to_string(),
         ],
         transforms: vec![transform],
@@ -526,7 +528,7 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
         file: "gcc/target-backend.h".into(),
         anchor: Anchor::once(
             "p03c4-backend-h-field",
-            "  enum insn_code (*raw_optab_handler) (unsigned);\n",
+            "  enum insn_code (*x_raw_optab_handler) (unsigned);\n",
         ),
         operation: Operation::InsertAfter(
             include_str!("../../templates/gcc/snippets/p03-backend-h-attr-ops-field.h")
@@ -595,6 +597,44 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
         ),
     });
 
+    let mark_sched_attrs = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p03c4-genattr-marker",
+            concat!(
+                "\t  printf (\"extern void init_sched_attrs ",
+                "(void);\\n\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\t  printf (\"#define HAVE_INIT_SCHED_ATTRS ",
+                "1\\n\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    edits.push(mark_sched_attrs);
+
+    let add_bool_attr_wrappers = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p03c4-registry-wrappers",
+            concat!(
+                "/* The descriptor of the configured target.  Its hook ",
+                "vector is the\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p03-attr-bool-wrappers.cc"
+            )
+            .to_string(),
+        ),
+    };
+    edits.push(add_bool_attr_wrappers);
+
     let swap_note = "Include insn-attr-ops.h in place of insn-attr.h.";
     let transform = Transform {
         edits,
@@ -610,6 +650,12 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
                 "Add the attr_ops field.",
             ),
             LogEntry::new("gcc/insn-attr-ops.h", None, "New file."),
+            LogEntry::new(
+                "gcc/genattr.cc",
+                Some("main"),
+                "Define HAVE_INIT_SCHED_ATTRS alongside the \
+                 init_sched_attrs declaration.",
+            ),
             LogEntry::new("gcc/cfgexpand.cc", None, swap_note),
             LogEntry::new("gcc/final.cc", None, swap_note),
             LogEntry::new("gcc/haifa-sched.cc", None, swap_note),
@@ -621,6 +667,12 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
             LogEntry::new("gcc/sel-sched.cc", None, swap_note),
             LogEntry::new("gcc/sel-sched-ir.cc", None, swap_note),
             LogEntry::new("gcc/target-registry.cc", None, "Include insn-attr.h."),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("get_attr_enabled_int"),
+                "New wrapper; likewise get_attr_preferred_for_size_int \
+                 and get_attr_preferred_for_speed_int.",
+            ),
             LogEntry::new(
                 "gcc/target-registry.cc",
                 Some("default_target_backend"),
@@ -655,11 +707,23 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
              analyzer's state_transition never sees this header). The DFA \
              block of the descriptor is null for targets without insn \
              reservations, whose scheduler consumers compile away under \
-             INSN_SCHEDULING. Single-target builds define no macros and are \
+             INSN_SCHEDULING. Targets with reservations but no tune \
+             attribute expose init_sched_attrs as a stub macro and \
+             insn_default_latency as a plain function, so those two \
+             descriptor entries exist only under the new \
+             HAVE_INIT_SCHED_ATTRS marker genattr emits, with the \
+             activation phase supplying the wrapper for the rest; and \
+             the enabled and preferred_for_* entries exist only under \
+             their HAVE_ATTR_ constants — the stubs take a plain rtx, \
+             and core tests the flags before calling, while the live \
+             entries go through int-returning wrappers, because the \
+             attributes return target-specific enum types on some \
+             ports. \
+             Single-target builds define no macros and are \
              unchanged.".to_string(),
         ],
         transforms: vec![transform],
-        changes_artifacts: vec![],
+        changes_artifacts: vec!["insn-attr.h"],
         style_allowances: vec![],
     }
 }
