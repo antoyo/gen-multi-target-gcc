@@ -40,6 +40,7 @@ impl Phase for MultiTargetBuild {
             mt_prefix_commit(),
             emit_units_commit(),
             recog_units_commit(),
+            insn_units_commit(),
         ])
     }
 }
@@ -1237,6 +1238,227 @@ fn recog_units_commit() -> CommitPlan {
              the per-target run executes inside mt-<tag>/ and writes \
              insn-recog.h in place, exactly as the single-target run \
              does in the build directory."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 11: the extract, output, peep and enums units per target.
+/// Four more generated translation units, each defining a small fixed
+/// symbol surface: insn_extract (genextract), insn_data (genoutput —
+/// the descriptor's centerpiece table; recog.h's core routing macro
+/// is IN_TARGET_CODE-excluded, so the rename and the routing never
+/// meet), peephole and peep_operand (genpeep), and the md enum
+/// string arrays (genenums, whose names only it knows). genenums is
+/// mode-free like genconstants, so its shared binary serves every
+/// target; the other three build per target. Single-file outputs, so
+/// the reference gate is back to plain byte-identity modulo the
+/// rename lines.
+fn insn_units_commit() -> CommitPlan {
+    let rename_extract = Edit::Anchored {
+        file: "gcc/genextract.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genextract-rename",
+            concat!(
+                "  puts (\"\\\n",
+                "void\\n\\\n",
+                "insn_extract (rtx_insn *insn)\\n{\\n\\\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            "  mt_prefix_define (\"insn_extract\", \"\");\n\n".to_string(),
+        ),
+    };
+
+    let rename_insn_data = Edit::Anchored {
+        file: "gcc/genoutput.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genoutput-rename",
+            concat!(
+                "  printf (\"#if GCC_VERSION >= 2007\\n__extension__\\n",
+                "#endif\\n\");\n",
+                "  printf (\"\\nconst struct insn_data_d insn_data[] = ",
+                "\\n{\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            "  mt_prefix_define (\"insn_data\", \"\");\n".to_string(),
+        ),
+    };
+
+    let rename_peephole = Edit::Anchored {
+        file: "gcc/genpeep.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genpeep-rename",
+            "  printf (\"extern rtx peep_operand[];\\n\\n\");\n",
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  mt_prefix_define (\"peephole\", \"\");\n",
+                "  mt_prefix_define (\"peep_operand\", \"\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_enums = Edit::Anchored {
+        file: "gcc/genenums.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genenums-rename",
+            concat!(
+                "  printf (\"\\nconst char *const %s_strings[] = {\", ",
+                "def->name);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  /* genenums links only the md reader, so it emits the\n",
+                "     multi-target rename itself.  */\n",
+                "  if (mt_prefix)\n",
+                "    printf (\"\\n#define %s_strings %s%s_strings\",\n",
+                "\t    def->name, mt_prefix, def->name);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_get_insn_name = Edit::Anchored {
+        file: "gcc/genoutput.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genoutput-insn-name",
+            concat!(
+                "  printf (\"const char *\\n\");\n",
+                "  printf (\"get_insn_name (int code)\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            "  mt_prefix_define (\"get_insn_name\", \"\");\n".to_string(),
+        ),
+    };
+
+    let rename_verify_reg_names = Edit::Anchored {
+        file: "gcc/genoutput.cc".into(),
+        anchor: Anchor::once(
+            "p07c11-genoutput-verify",
+            "  printf (\"\\n\\n#if CHECKING_P\\n\");\n",
+        ),
+        operation: Operation::InsertAfter(
+            "  mt_prefix_define (\"verify_reg_names_in_constraints\", \"\");\n"
+                .to_string(),
+        ),
+    };
+
+    let add_unit_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c11-makefile-units",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-insn-units.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let extend_audit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c11-makefile-audit",
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            rename_extract,
+            rename_insn_data,
+            rename_get_insn_name,
+            rename_verify_reg_names,
+            rename_peephole,
+            rename_enums,
+            add_unit_rules,
+            extend_audit,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genextract.cc",
+                Some("print_header"),
+                "Emit the rename macro when --mt-prefix is given.",
+            ),
+            LogEntry::new(
+                "gcc/genoutput.cc",
+                Some("output_insn_data"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/genoutput.cc",
+                Some("output_get_insn_name"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/genoutput.cc",
+                Some("main"),
+                "Likewise for verify_reg_names_in_constraints.",
+            ),
+            LogEntry::new("gcc/genpeep.cc", Some("main"), "Likewise."),
+            LogEntry::new(
+                "gcc/genenums.cc",
+                Some("print_enum_type"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "Run genextract, genoutput, genpeep and genenums per \
+                 enabled target, compile the units and include them in \
+                 the symbol audit.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/11-insn-units".into(),
+        title: "Compile each target's extract, output, peep and enums \
+                units"
+            .into(),
+        body: vec![
+            "Four more generated translation units join the per-target \
+             build, each with a small fixed symbol surface renamed by \
+             its own generator: insn_extract from genextract; insn_data, \
+             get_insn_name and verify_reg_names_in_constraints from \
+             genoutput — the insn_data table being the backend \
+             descriptor's centerpiece, which core code already \
+             addresses through the routing macro in recog.h, excluded \
+             under IN_TARGET_CODE, so the rename and the routing never \
+             meet in one translation unit — peephole and its peep_operand \
+             array from genpeep, and the md enum string arrays from \
+             genenums, whose names only that generator knows. genenums \
+             reads just the md enum definitions and never a mode name, \
+             so the shared binary serves every target, like \
+             genconstants; the other three generators build in the \
+             target's context. All four outputs are single files, so \
+             the cross-build fidelity gate is plain byte-identity \
+             modulo the rename lines, and the objects join the symbol \
+             audit."
                 .to_string(),
         ],
         transforms: vec![transform],

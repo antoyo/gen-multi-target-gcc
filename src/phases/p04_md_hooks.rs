@@ -110,7 +110,10 @@ fn special_attribute_flags_commit() -> CommitPlan {
         file: "gcc/insn-attr-ops.h".into(),
         anchor: Anchor::once(
             "p04c3-attr-ops-defines",
-            "#define insn_default_length (this_target_backend->attr_ops.insn_default_length)\n",
+            concat!(
+                "#define insn_default_length \\\n",
+                "  (this_target_backend->attr_ops.x_insn_default_length)\n",
+            ),
         ),
         operation: Operation::InsertBefore(
             include_str!("../../templates/gcc/snippets/p04-attr-ops-flag-defines.h")

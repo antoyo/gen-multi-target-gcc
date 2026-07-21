@@ -42,44 +42,46 @@ along with GCC; see the file COPYING3.  If not see
 #undef get_attr_preferred_for_size
 #undef get_attr_preferred_for_speed
 
-#define insn_default_length (this_target_backend->attr_ops.insn_default_length)
-#define insn_min_length (this_target_backend->attr_ops.insn_min_length)
+#define insn_default_length \
+  (this_target_backend->attr_ops.x_insn_default_length)
+#define insn_min_length (this_target_backend->attr_ops.x_insn_min_length)
 #define insn_variable_length_p \
-  (this_target_backend->attr_ops.insn_variable_length_p)
-#define insn_current_length (this_target_backend->attr_ops.insn_current_length)
-#define get_attr_enabled (this_target_backend->attr_ops.get_attr_enabled)
+  (this_target_backend->attr_ops.x_insn_variable_length_p)
+#define insn_current_length \
+  (this_target_backend->attr_ops.x_insn_current_length)
+#define get_attr_enabled (this_target_backend->attr_ops.x_get_attr_enabled)
 #define get_attr_preferred_for_size \
-  (this_target_backend->attr_ops.get_attr_preferred_for_size)
+  (this_target_backend->attr_ops.x_get_attr_preferred_for_size)
 #define get_attr_preferred_for_speed \
-  (this_target_backend->attr_ops.get_attr_preferred_for_speed)
-#define num_delay_slots (this_target_backend->attr_ops.num_delay_slots)
-#define eligible_for_delay (this_target_backend->attr_ops.eligible_for_delay)
+  (this_target_backend->attr_ops.x_get_attr_preferred_for_speed)
+#define num_delay_slots (this_target_backend->attr_ops.x_num_delay_slots)
+#define eligible_for_delay (this_target_backend->attr_ops.x_eligible_for_delay)
 #define const_num_delay_slots \
-  (this_target_backend->attr_ops.const_num_delay_slots)
+  (this_target_backend->attr_ops.x_const_num_delay_slots)
 #define eligible_for_annul_true \
-  (this_target_backend->attr_ops.eligible_for_annul_true)
+  (this_target_backend->attr_ops.x_eligible_for_annul_true)
 #define eligible_for_annul_false \
-  (this_target_backend->attr_ops.eligible_for_annul_false)
-#define init_sched_attrs (this_target_backend->attr_ops.init_sched_attrs)
+  (this_target_backend->attr_ops.x_eligible_for_annul_false)
+#define init_sched_attrs (this_target_backend->attr_ops.x_init_sched_attrs)
 #define insn_default_latency \
-  (*this_target_backend->attr_ops.insn_default_latency)
-#define bypass_p (this_target_backend->attr_ops.bypass_p)
-#define insn_latency (this_target_backend->attr_ops.insn_latency)
+  (*this_target_backend->attr_ops.x_insn_default_latency)
+#define bypass_p (this_target_backend->attr_ops.x_bypass_p)
+#define insn_latency (this_target_backend->attr_ops.x_insn_latency)
 #define maximal_insn_latency \
-  (this_target_backend->attr_ops.maximal_insn_latency)
+  (this_target_backend->attr_ops.x_maximal_insn_latency)
 #define max_insn_queue_index \
-  (*this_target_backend->attr_ops.max_insn_queue_index)
-#define state_size (this_target_backend->attr_ops.state_size)
-#define state_reset (this_target_backend->attr_ops.state_reset)
-#define state_transition (this_target_backend->attr_ops.state_transition)
-#define state_dead_lock_p (this_target_backend->attr_ops.state_dead_lock_p)
+  (*this_target_backend->attr_ops.x_max_insn_queue_index)
+#define state_size (this_target_backend->attr_ops.x_state_size)
+#define state_reset (this_target_backend->attr_ops.x_state_reset)
+#define state_transition (this_target_backend->attr_ops.x_state_transition)
+#define state_dead_lock_p (this_target_backend->attr_ops.x_state_dead_lock_p)
 #define min_insn_conflict_delay \
-  (this_target_backend->attr_ops.min_insn_conflict_delay)
-#define print_reservation (this_target_backend->attr_ops.print_reservation)
-#define dfa_start (this_target_backend->attr_ops.dfa_start)
-#define dfa_finish (this_target_backend->attr_ops.dfa_finish)
+  (this_target_backend->attr_ops.x_min_insn_conflict_delay)
+#define print_reservation (this_target_backend->attr_ops.x_print_reservation)
+#define dfa_start (this_target_backend->attr_ops.x_dfa_start)
+#define dfa_finish (this_target_backend->attr_ops.x_dfa_finish)
 #define dfa_clear_single_insn_cache \
-  (this_target_backend->attr_ops.dfa_clear_single_insn_cache)
+  (this_target_backend->attr_ops.x_dfa_clear_single_insn_cache)
 
 #endif
 

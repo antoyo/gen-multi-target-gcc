@@ -645,7 +645,12 @@ fn insn_attr_entry_points_commit() -> CommitPlan {
              as function pointer values, so a new insn-attr-ops.h redefines \
              the names as object-like macros over the descriptor and the \
              core consumers include it in place of insn-attr.h, leaving \
-             every use site unchanged. The macros are opt-in per file, and \
+             every use site unchanged. The descriptor fields carry an x_ \
+             prefix, as in target-globals: translation units that include \
+             both insn-attr.h and the descriptor — the generated \
+             insn-output.cc through recog.h, on a target whose insn-attr.h \
+             defines the stub macros — would otherwise see the field names \
+             rewritten by those very macros. The macros are opt-in per file, and \
              none of the names has another meaning among the includers (the \
              analyzer's state_transition never sees this header). The DFA \
              block of the descriptor is null for targets without insn \
