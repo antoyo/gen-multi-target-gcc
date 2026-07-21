@@ -42,6 +42,7 @@ impl Phase for MultiTargetBuild {
             recog_units_commit(),
             insn_units_commit(),
             attr_units_commit(),
+            preds_units_commit(),
         ])
     }
 }
@@ -1705,6 +1706,297 @@ fn attr_units_commit() -> CommitPlan {
              genattrtab already uses it for length_unit_log, whose only \
              declaration lives in final.cc. \
              The objects join the symbol audit."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 13: the predicate, optab-init and mode-table units — the
+/// last per-target generated compiles. genpreds emits the renames
+/// into tm-preds.h: per-predicate ones only for md-defined
+/// predicates (p->exp; the default predicates live in recog.cc and
+/// keep their names), this_target_constraints inside the
+/// SWITCHABLE_TARGET branch (the other branch makes it an
+/// object-like macro), plus the fixed constraint machinery.
+/// genopinit emits its fixed set into insn-opinit.h.
+/// insn-modes-data.cc is already tag-namespaced by genmodes-merge
+/// (mt_mode_tables_<tag>) and just compiles.
+fn preds_units_commit() -> CommitPlan {
+    let rename_predicates = Edit::Anchored {
+        file: "gcc/genpreds.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genpreds-predicates",
+            concat!(
+                "  FOR_ALL_PREDICATES (p)\n",
+                "    printf (\"extern bool %s (rtx, machine_mode);\\n\", ",
+                "p->name);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  FOR_ALL_PREDICATES (p)\n",
+                "    {\n",
+                "      /* Only the md-defined predicates have a ",
+                "definition in\n",
+                "\t insn-preds.cc; the default ones live in recog.cc ",
+                "and keep\n",
+                "\t their names.  */\n",
+                "      if (p->exp)\n",
+                "\tmt_prefix_define (p->name, \"\");\n",
+                "      printf (\"extern bool %s (rtx, machine_mode);\\n\", ",
+                "p->name);\n",
+                "    }\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_constraints = Edit::Anchored {
+        file: "gcc/genpreds.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genpreds-constraints",
+            concat!(
+                "  printf (\"};\\n\"\n",
+                "\t  \"\\n\"\n",
+                "\t  \"extern struct target_constraints ",
+                "default_target_constraints;\\n\"\n",
+                "\t  \"#if SWITCHABLE_TARGET\\n\"\n",
+                "\t  \"extern struct target_constraints ",
+                "*this_target_constraints;\\n\"\n",
+                "\t  \"#else\\n\"\n",
+                "\t  \"#define this_target_constraints ",
+                "(&default_target_constraints)\\n\"\n",
+                "\t  \"#endif\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"};\\n\"\n",
+                "\t  \"\\n\");\n",
+                "  mt_prefix_define (\"default_target_constraints\", ",
+                "\"\");\n",
+                "  printf (\"extern struct target_constraints ",
+                "default_target_constraints;\\n\"\n",
+                "\t  \"#if SWITCHABLE_TARGET\\n\");\n",
+                "  /* Under !SWITCHABLE_TARGET this name is an object-like ",
+                "macro, so\n",
+                "     the rename belongs inside the first branch.  */\n",
+                "  mt_prefix_define (\"this_target_constraints\", \"\");\n",
+                "  printf (\"extern struct target_constraints ",
+                "*this_target_constraints;\\n\"\n",
+                "\t  \"#else\\n\"\n",
+                "\t  \"#define this_target_constraints ",
+                "(&default_target_constraints)\\n\"\n",
+                "\t  \"#endif\\n\");\n",
+                "\n",
+                "  /* The constraint machinery insn-preds.cc defines.  */\n",
+                "  mt_prefix_define (\"lookup_constraint_1\", \"\");\n",
+                "  mt_prefix_define (\"lookup_constraint_array\", \"\");\n",
+                "  mt_prefix_define (\"reg_class_for_constraint_1\", ",
+                "\"\");\n",
+                "  mt_prefix_define (\"constraint_satisfied_p_array\", ",
+                "\"\");\n",
+                "  mt_prefix_define (\"insn_const_int_ok_for_constraint\", ",
+                "\"\");\n",
+                "  mt_prefix_define (\"init_reg_class_start_regs\", ",
+                "\"\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_filter = Edit::Anchored {
+        file: "gcc/genpreds.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genpreds-filter",
+            concat!(
+                "  printf (\"\\n\"\n",
+                "\t  \"extern bool\\n\"\n",
+                "\t  \"eval_dependent_filter (int id, unsigned int ",
+                "regno,\\n\"\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            "  mt_prefix_define (\"eval_dependent_filter\", \"\");\n"
+                .to_string(),
+        ),
+    };
+
+    let rename_opinit = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p07c13-genopinit-renames",
+            "  fprintf (h_file, \"#define GCC_INSN_OPINIT_H 1\\n\");\n",
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (h_file,\n",
+                "\t     \"#define init_all_optabs %sinit_all_optabs\\n\"\n",
+                "\t     \"#define raw_optab_handler ",
+                "%sraw_optab_handler\\n\"\n",
+                "\t     \"#define swap_optab_enable ",
+                "%sswap_optab_enable\\n\"\n",
+                "\t     \"#define partial_vectors_supported_p \"\n",
+                "\t     \"%spartial_vectors_supported_p\\n\"\n",
+                "\t     \"#define code_to_optab_ %scode_to_optab_\\n\"\n",
+                "\t     \"#define optab_to_code_ %soptab_to_code_\\n\"\n",
+                "\t     \"#define convlib_def %sconvlib_def\\n\"\n",
+                "\t     \"#define normlib_def %snormlib_def\\n\",\n",
+                "\t     mt_prefix, mt_prefix, mt_prefix, mt_prefix,\n",
+                "\t     mt_prefix, mt_prefix, mt_prefix, mt_prefix);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pass_flag_to_genpreds = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c13-makefile-preds-h-run",
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genpreds$(build_exeext) -h \\\n",
+                "\t  $(srcdir)/common.md $(srcdir)/config/$$mt_md_file \\\n",
+                "\t  > tmp-mt-$*-preds.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genpreds$(build_exeext) -h \\\n",
+                "\t  --mt-prefix=mt_$*_ $(srcdir)/common.md \\\n",
+                "\t  $(srcdir)/config/$$mt_md_file > tmp-mt-$*-preds.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pass_flag_to_genopinit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c13-makefile-opinit-run",
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genopinit$(build_exeext) \\\n",
+                "\t  $(srcdir)/common.md $(srcdir)/config/$$mt_md_file \\\n",
+                "\t  mt-$*/insn-conditions.md -htmp-mt-$*-opinit.h \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genopinit$(build_exeext) \\\n",
+                "\t  --mt-prefix=mt_$*_ $(srcdir)/common.md \\\n",
+                "\t  $(srcdir)/config/$$mt_md_file \\\n",
+                "\t  mt-$*/insn-conditions.md -htmp-mt-$*-opinit.h \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_preds_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c13-makefile-preds-units",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-preds-units.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let extend_audit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c13-makefile-audit",
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects) $(mt_attr_unit_objects)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects) \\\n",
+                "  $(mt_insn_unit_objects) $(mt_attr_unit_objects) \\\n",
+                "  $(mt_final_unit_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            rename_predicates,
+            rename_constraints,
+            rename_filter,
+            rename_opinit,
+            pass_flag_to_genpreds,
+            pass_flag_to_genopinit,
+            add_preds_rules,
+            extend_audit,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genpreds.cc",
+                Some("write_tm_preds_h"),
+                "Emit the rename macros when --mt-prefix is given.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("main"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "Pass --mt-prefix to the per-target genpreds -h and \
+                 genopinit runs; generate and compile the per-target \
+                 insn-preds.cc and compile insn-opinit.cc and \
+                 insn-modes-data.cc, all in the symbol audit.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/13-preds-units".into(),
+        title: "Compile each target's predicate, optab and mode-table \
+                units"
+            .into(),
+        body: vec![
+            "The last generated translation units join the per-target \
+             build. genpreds emits the renames into tm-preds.h, which \
+             reaches the definitions in insn-preds.cc and every port \
+             call site through tm_p.h: one macro per md-defined \
+             predicate, from the same walk that emits the prototypes — \
+             the default predicates live in recog.cc and keep their \
+             names — and the fixed constraint machinery. The \
+             this_target_constraints rename sits inside the \
+             SWITCHABLE_TARGET branch, because the other branch makes \
+             that name an object-like macro rather than a symbol. \
+             genopinit emits its fixed set — init_all_optabs, \
+             raw_optab_handler, swap_optab_enable and the optab \
+             mapping tables — into insn-opinit.h, so insn-opinit.cc \
+             and the future per-target descriptor initialization \
+             rename consistently. insn-modes-data.cc, whose \
+             mt_mode_tables_<tag> symbol genmodes-merge already \
+             namespaces by construction, is union-indexed core-side \
+             data — its arrays are sized by the union's mode count — \
+             so it becomes the union headers' first consumer, compiled \
+             against them through the new mt-union/ staging directory, \
+             the seed of the core header swap. With this, \
+             every generated translation unit of every enabled target \
+             compiles inside one build tree, and the symbol audit \
+             covers the complete generated surface; the registry \
+             wiring that links the blobs into the compiler binaries \
+             comes next."
                 .to_string(),
         ],
         transforms: vec![transform],
