@@ -32,6 +32,7 @@ impl Phase for MultiTargetBuild {
         Ok(vec![
             capture_config_commit(config),
             mode_machinery_commit(),
+            tm_header_commit(config),
         ])
     }
 }
@@ -141,6 +142,119 @@ fn mode_machinery_commit() -> CommitPlan {
             "there should be exactly one space between function name and \
              parenthesis",
         ],
+    }
+}
+
+/// Commit 3: per-target tm.h generation. The mkconfig.sh inputs become
+/// final only at the end of configure — tm_defines and
+/// target_cpu_default keep gaining conditional, primary-target-policy
+/// appends after the capture (x86 --enable-cld, aarch64 branch
+/// protection, mips/hpux target_cpu_default edits) — so configure now
+/// finishes each mt-config file late with mt_tm_include_list,
+/// mt_tm_defines_final and mt_target_cpu_default_final. The primary's
+/// values are the main configuration's own finals, making self-mode
+/// mt-<tag>/tm.h byte-identical to the build's tm.h by construction;
+/// a secondary's captured values are already final. The Makefile rule
+/// sources the mt-config file and runs mkconfig.sh inside mt-<tag>/,
+/// because mkconfig.sh derives the header guard and the tm.h-only
+/// insn-flags.h glue from the output file name and writes its cs-
+/// stamp in the working directory.
+fn tm_header_commit(config: &Config) -> CommitPlan {
+    let finish_capture = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c3-finish-capture",
+            "AC_SUBST(target_cpu_default)\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-configure-finish-capture.ac"
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_tm_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c3-makefile-tm-rules",
+            concat!(
+                ".PHONY: mt-check-modes\n",
+                "mt-check-modes:\n",
+                "\t@echo \"mt-check-modes: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-tm-headers.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let transform = Transform {
+        edits: vec![finish_capture, add_tm_rules, regenerate_configure],
+        log: vec![
+            LogEntry::new(
+                "gcc/configure.ac",
+                None,
+                "Append the mkconfig.sh inputs — the final include list, \
+                 tm_defines and target_cpu_default — to each mt-config \
+                 file at the end of configure.",
+            ),
+            LogEntry::new("gcc/configure", None, "Regenerate."),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-tm"),
+                "New target; generate mt-<tag>/tm.h from the captured \
+                 configuration.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/03-tm-headers".into(),
+        title: "Generate each enabled target's tm.h in multi-target builds"
+            .into(),
+        body: vec![
+            "The per-target generator and compilation steps all need the \
+             target's tm.h, so multi-target builds now generate one per \
+             enabled target, as mt-<tag>/tm.h, with the same mkconfig.sh \
+             that produces the build's own tm.h. mkconfig.sh derives the \
+             header guard and the tm.h-only insn-flags.h and insn-modes.h \
+             glue from the output file name and writes its cs- stamp into \
+             the working directory, so the rule runs it inside mt-<tag>/ \
+             and the generated headers come out exactly like the build's \
+             own; the plain options.h and insn-constants.h include names \
+             resolve to the per-target files through the include path \
+             once those exist. Its inputs become final only at the end \
+             of configure — tm_defines and target_cpu_default keep \
+             gaining conditional appends after the capture, from \
+             configure options that are policy for the configured target \
+             only — so configure now finishes each mt-config file with \
+             the include list, tm_defines and target_cpu_default the \
+             rule consumes. The primary target's values are the main \
+             configuration's own final values, and its generated tm.h \
+             is therefore byte-identical to the build's tm.h; a \
+             secondary target's captured values are already final and \
+             get the same defaults.h append and include-list \
+             transformation the main configuration applies. The phony \
+             mt-check-tm target generates every enabled target's tm.h \
+             and reports that there is nothing to check in single-target \
+             builds."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
