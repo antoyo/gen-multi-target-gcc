@@ -37,6 +37,7 @@ impl Phase for MultiTargetBuild {
             md_context_headers_commit(config),
             conditions_commit(),
             insn_headers_commit(),
+            mt_prefix_commit(),
         ])
     }
 }
@@ -643,6 +644,232 @@ fn insn_headers_commit() -> CommitPlan {
              mt-check-insn-headers target generates them all and \
              reports that there is nothing to check in single-target \
              builds."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 8: the --mt-prefix rename machinery. read-md parses the
+/// flag (every generator gets it uniformly), gensupport provides
+/// mt_prefix_define, and genflags — whose insn-flags.h reaches both
+/// the generated translation units and every port call site through
+/// the tm.h chain — emits one object-like rename macro per external
+/// generator function, before the prototypes so the macros rename
+/// them too. Elided patterns become static inline dummies with no
+/// external symbol and keep their names. The renames are emitted
+/// from the same pattern walk that emits the prototypes: generated
+/// by construction, not a curated list. Single-target runs pass no
+/// flag and their output is byte-identical.
+fn mt_prefix_commit() -> CommitPlan {
+    let parse_option = Edit::Anchored {
+        file: "gcc/read-md.cc".into(),
+        anchor: Anchor::once(
+            "p07c8-read-md-option",
+            concat!(
+                "\t    else\n",
+                "\t      fatal (\"directory name missing after -I option\");\n",
+                "\t    continue;\n",
+                "\t  }\n",
+                "\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-read-md-mt-prefix-option.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let define_variable = Edit::Anchored {
+        file: "gcc/read-md.cc".into(),
+        anchor: Anchor::once(
+            "p07c8-read-md-variable",
+            "void (*include_callback) (const char *);\n",
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n/* The multi-target symbol prefix from --mt-prefix, or ",
+                "null.  */\nconst char *mt_prefix;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let declare_variable = Edit::Anchored {
+        file: "gcc/read-md.h".into(),
+        anchor: Anchor::once(
+            "p07c8-read-md-h",
+            "extern void (*include_callback) (const char *);\n",
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n/* The multi-target symbol prefix from --mt-prefix, or ",
+                "null.  */\nextern const char *mt_prefix;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_helper = Edit::Anchored {
+        file: "gcc/gensupport.cc".into(),
+        anchor: Anchor::once(
+            "p07c8-gensupport-helper",
+            concat!(
+                "  dummy.expr = expr;\n",
+                "  test = (const struct c_test *)htab_find ",
+                "(condition_table, &dummy);\n",
+                "  if (!test)\n",
+                "    return -1;\n",
+                "  return test->value;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-gensupport-mt-prefix-define.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let declare_helper = Edit::Anchored {
+        file: "gcc/gensupport.h".into(),
+        anchor: Anchor::once(
+            "p07c8-gensupport-h",
+            "extern int maybe_eval_c_test (const char *);\n",
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n/* Emit the multi-target rename macro for the symbol ",
+                "STEM NAME when\n   --mt-prefix was given; do nothing ",
+                "otherwise.  */\nextern void mt_prefix_define ",
+                "(const char *, const char *);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let emit_renames = Edit::Anchored {
+        file: "gcc/genflags.cc".into(),
+        anchor: Anchor::once(
+            "p07c8-genflags-renames",
+            concat!(
+                "  /* Print out the prototypes now.  */\n",
+                "  dummy = (rtx) 0;\n",
+                "  obstack_grow (&obstack, &dummy, sizeof (rtx));\n",
+                "  insns = XOBFINISH (&obstack, rtx *);\n",
+                "\n",
+                "  for (insn_ptr = insns; *insn_ptr; insn_ptr++)\n",
+                "    gen_proto (*insn_ptr);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/p07-genflags-rename-loop.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let pass_flag = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c8-makefile-flags-run",
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genflags$(build_exeext) ",
+                "$(srcdir)/common.md \\\n",
+                "\t  $(srcdir)/config/$$mt_md_file mt-$*/insn-conditions.md ",
+                "\\\n",
+                "\t  > tmp-mt-$*-flags.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genflags$(build_exeext) ",
+                "--mt-prefix=mt_$*_ \\\n",
+                "\t  $(srcdir)/common.md $(srcdir)/config/$$mt_md_file \\\n",
+                "\t  mt-$*/insn-conditions.md > tmp-mt-$*-flags.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            parse_option,
+            define_variable,
+            declare_variable,
+            add_helper,
+            declare_helper,
+            emit_renames,
+            pass_flag,
+        ],
+        log: vec![
+            LogEntry::new("gcc/read-md.h", Some("mt_prefix"), "Declare."),
+            LogEntry::new(
+                "gcc/read-md.cc",
+                Some("mt_prefix"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/read-md.cc",
+                Some("md_reader::read_md_files"),
+                "Handle --mt-prefix.",
+            ),
+            LogEntry::new(
+                "gcc/gensupport.h",
+                Some("mt_prefix_define"),
+                "Declare.",
+            ),
+            LogEntry::new(
+                "gcc/gensupport.cc",
+                Some("mt_prefix_define"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/genflags.cc",
+                Some("main"),
+                "Emit the rename macros before the prototypes.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                None,
+                "Pass --mt-prefix to the per-target genflags run.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/08-mt-prefix".into(),
+        title: "Rename each target's generator functions with --mt-prefix"
+            .into(),
+        body: vec![
+            "A multi-target build compiles one copy of the generated md \
+             code per enabled target, so their external symbols must \
+             land in per-target namespaces. The md readers now accept \
+             --mt-prefix=mt_<tag>_, and genflags emits one object-like \
+             rename macro per external generator function at the top of \
+             insn-flags.h — before the prototypes, so the macros rename \
+             them too. insn-flags.h reaches the generated definitions \
+             in insn-emit.cc and every port call site through the tm.h \
+             chain, so one macro renames the declaration, the \
+             definition and all callers alike, address-takers included. \
+             The macros are emitted from the same pattern walk that \
+             emits the prototypes: the rename set is generated by \
+             construction and cannot rot. Elided patterns become static \
+             inline dummies with no external symbol and keep their \
+             names. Patterns whose HAVE_ conditions differ only at run \
+             time still produce externals, exactly as in the target's \
+             cross build. Single-target runs pass no flag and generate \
+             byte-identical output; the per-target insn-flags.h now \
+             differs from the target's cross build exactly by the \
+             rename block. The generators that emit the renamed \
+             definitions arrive next and use the same helper for the \
+             symbols only they know about."
                 .to_string(),
         ],
         transforms: vec![transform],
