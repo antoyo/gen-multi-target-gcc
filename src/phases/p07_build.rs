@@ -38,6 +38,7 @@ impl Phase for MultiTargetBuild {
             conditions_commit(),
             insn_headers_commit(),
             mt_prefix_commit(),
+            emit_units_commit(),
         ])
     }
 }
@@ -870,6 +871,177 @@ fn mt_prefix_commit() -> CommitPlan {
              rename block. The generators that emit the renamed \
              definitions arrive next and use the same helper for the \
              symbols only they know about."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 9: the first per-target generated translation units.
+/// genemit runs per target with --mt-prefix (its gen_ definitions
+/// rename through the target's insn-flags.h macros, reached via the
+/// tm.h chain; the numbered gen_split_/gen_peephole2_ symbols only
+/// genemit knows get their macros emitted inline, and insn-recog.cc
+/// will emit the same ones before its calls). The insn-emit files
+/// compile inside the target's header context with the host
+/// compiler — genuine per-target target code, the real proof of the
+/// whole context story. genopinit generation rides along because
+/// optabs.h reaches insn-opinit.h from every target-code compile;
+/// its renames arrive when its own unit is compiled. mt-check-symbols
+/// is the plan's nm collision audit: the targets' generated objects
+/// must export pairwise disjoint symbol sets.
+fn emit_units_commit() -> CommitPlan {
+    let rename_splits = Edit::Anchored {
+        file: "gcc/genemit.cc".into(),
+        anchor: Anchor::once(
+            "p07c9-genemit-split-rename",
+            concat!(
+                "  /* Output the prototype, function name and argument ",
+                "declarations.  */\n",
+                "  if (GET_CODE (split) == DEFINE_PEEPHOLE2)\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  /* In a multi-target build, rename the function into ",
+                "the target's\n",
+                "     symbol namespace.  insn-recog.cc emits the same ",
+                "macro before\n",
+                "     its calls.  */\n",
+                "  if (mt_prefix)\n",
+                "    fprintf (file, \"#define gen_%s_%d %sgen_%s_%d\\n\",\n",
+                "\t     name, info.index, mt_prefix, name, info.index);\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_add_clobbers = Edit::Anchored {
+        file: "gcc/genemit.cc".into(),
+        anchor: Anchor::once(
+            "p07c9-genemit-add-clobbers",
+            concat!(
+                "  fprintf (file, \"\\n\\nvoid\\nadd_clobbers ",
+                "(rtx pattern ATTRIBUTE_UNUSED, int insn_code_number)",
+                "\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (file, \"\\n#define add_clobbers ",
+                "%sadd_clobbers\\n\", mt_prefix);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_added_clobbers = Edit::Anchored {
+        file: "gcc/genemit.cc".into(),
+        anchor: Anchor::once(
+            "p07c9-genemit-added-clobbers",
+            concat!(
+                "  fprintf (file, \"\\n\\nbool\\n",
+                "added_clobbers_hard_reg_p (int insn_code_number)\\n\");\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (mt_prefix)\n",
+                "    fprintf (file, \"\\n#define added_clobbers_hard_reg_p \"\n",
+                "\t     \"%sadded_clobbers_hard_reg_p\\n\", mt_prefix);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_emit_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c9-makefile-emit",
+            concat!(
+                ".PHONY: mt-check-insn-headers\n",
+                "mt-check-insn-headers:\n",
+                "\t@echo \"mt-check-insn-headers: not a multi-target ",
+                "build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!("../../templates/gcc/snippets/p07-makefile-emit.txt")
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            rename_splits,
+            rename_add_clobbers,
+            rename_added_clobbers,
+            add_emit_rules,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genemit.cc",
+                Some("gen_split"),
+                "Emit the rename macro when --mt-prefix is given.",
+            ),
+            LogEntry::new(
+                "gcc/genemit.cc",
+                Some("output_add_clobbers"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/genemit.cc",
+                Some("output_added_clobbers_hard_reg_p"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "New target; run genopinit and genemit per enabled \
+                 target, compile the per-target insn-emit files and \
+                 audit the exported symbols for cross-target \
+                 collisions.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/09-emit-units".into(),
+        title: "Compile each target's insn-emit units in multi-target \
+                builds"
+            .into(),
+        body: vec![
+            "The first per-target generated translation units: genemit \
+             runs once per enabled target, with --mt-prefix, and the \
+             resulting insn-emit files compile inside the target's \
+             header context with the host compiler, exactly as in the \
+             target's cross build. The gen_ definitions rename through \
+             the macros the target's insn-flags.h carries, reached \
+             through the tm.h chain; the numbered gen_split_ and \
+             gen_peephole2_ functions are known only to genemit, which \
+             now emits their rename macros itself, and insn-recog.cc \
+             emits the same macros before its calls when it arrives. \
+             The fixed-name entry points insn-emit.cc defines — \
+             add_clobbers and added_clobbers_hard_reg_p — get their \
+             rename macros the same way; their core callers reach them \
+             through the backend descriptor when the registry wiring \
+             lands. genopinit also runs per target here, because \
+             optabs.h reaches insn-opinit.h from every target-code \
+             compile; its own translation unit, and the renames for \
+             the symbols it emits, are wired up with the remaining \
+             generated units. \
+             The new mt-check-symbols gate is the collision audit: it \
+             collects every target's exported symbols with nm and \
+             fails on any symbol two targets both define. Nothing \
+             links these objects yet; the registry wiring that puts \
+             them into the compiler binaries comes once every \
+             generated unit exists."
                 .to_string(),
         ],
         transforms: vec![transform],
