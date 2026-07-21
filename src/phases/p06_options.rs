@@ -96,10 +96,13 @@ fn target_option_entry_points_commit() -> CommitPlan {
     };
     let add_accessors = Edit::Anchored {
         file: "gcc/target-backend.h".into(),
-        anchor: Anchor::once("p06c4-backend-h-accessors", "#endif\n\n#endif\n"),
+        anchor: Anchor::once(
+            "p06c4-backend-h-accessors",
+            "#endif\n\n#endif /* GENERATOR_FILE */\n",
+        ),
         operation: Operation::Replace(
             format!(
-                "#endif\n{}\n#endif\n",
+                "#endif\n{}\n#endif /* GENERATOR_FILE */\n",
                 include_str!(
                     "../../templates/gcc/snippets/p06-backend-h-option-accessors.h"
                 )

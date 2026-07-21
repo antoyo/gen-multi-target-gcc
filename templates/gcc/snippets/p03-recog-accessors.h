@@ -1,4 +1,5 @@
 
+#ifndef GENERATOR_FILE
 /* Declared in rtl.h; repeated here for the accessor below.  */
 extern rtx_insn *split_insns (rtx, rtx_insn *);
 
@@ -46,3 +47,4 @@ target_backend_peephole2_insns (rtx pattern, rtx_insn *insn,
   return peephole2_insns (pattern, insn, pmatch_len);
 #endif
 }
+#endif

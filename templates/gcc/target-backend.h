@@ -20,6 +20,11 @@ along with GCC; see the file COPYING3.  If not see
 #ifndef GCC_TARGET_BACKEND_H
 #define GCC_TARGET_BACKEND_H
 
+/* Generator programs compile against the target's own headers and
+   never address a backend descriptor; for them this header is
+   empty.  */
+#ifndef GENERATOR_FILE
+
 struct gcc_target;
 
 /* Everything the compiler needs in order to address one built-in
@@ -37,4 +42,5 @@ struct target_backend
   struct gcc_target *target_vector;
 };
 
+#endif /* GENERATOR_FILE */
 #endif

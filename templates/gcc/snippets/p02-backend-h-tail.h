@@ -13,4 +13,4 @@ extern const struct target_backend *this_target_backend;
 #define this_target_backend (&default_target_backend)
 #endif
 
-#endif
+#endif /* GENERATOR_FILE */

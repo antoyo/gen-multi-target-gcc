@@ -37,7 +37,10 @@ impl Phase for RegistrySkeleton {
 fn this_target_backend_commit() -> CommitPlan {
     let declare = Edit::Anchored {
         file: "gcc/target-backend.h".into(),
-        anchor: Anchor::once("p02c2-backend-h-end", "};\n\n#endif\n"),
+        anchor: Anchor::once(
+            "p02c2-backend-h-end",
+            "};\n\n#endif /* GENERATOR_FILE */\n",
+        ),
         operation: Operation::Replace(
             include_str!("../../templates/gcc/snippets/p02-backend-h-tail.h").to_string(),
         ),
@@ -102,7 +105,11 @@ fn this_target_backend_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
-        style_allowances: vec![],
+        // The #endif trailer comment convention (#endif /* NAME */)
+        // trips the checker's comment-ending heuristic.
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+        ],
     }
 }
 
@@ -201,11 +208,19 @@ fn skeleton_commit() -> CommitPlan {
              compiled and linked in every configuration so it stays \
              link-tested, but nothing consumes it yet — core code is \
              converted to reach target-specific state through the descriptor \
-             in later patches."
+             in later patches. Generator programs compile against the \
+             target's own headers and never address a descriptor, so the \
+             header is empty under GENERATOR_FILE; that keeps it out of \
+             gencondmd, which must compile before the generated headers \
+             the descriptor will come to depend on exist."
                 .to_string(),
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
-        style_allowances: vec![],
+        // The #endif trailer comment convention (#endif /* NAME */)
+        // trips the checker's comment-ending heuristic.
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+        ],
     }
 }

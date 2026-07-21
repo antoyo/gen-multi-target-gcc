@@ -334,7 +334,7 @@ fn optab_entry_points_commit() -> CommitPlan {
         file: "gcc/target-backend.h".into(),
         anchor: Anchor::once(
             "p03c3-backend-h-include",
-            "#define GCC_TARGET_BACKEND_H\n",
+            "#ifndef GENERATOR_FILE\n",
         ),
         operation: Operation::InsertAfter("\n#include \"insn-codes.h\"\n".to_string()),
     };

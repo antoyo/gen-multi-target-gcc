@@ -35,6 +35,7 @@ impl Phase for MultiTargetBuild {
             tm_header_commit(config),
             options_commit(),
             md_context_headers_commit(config),
+            conditions_commit(),
         ])
     }
 }
@@ -488,6 +489,86 @@ fn md_context_headers_commit(config: &Config) -> CommitPlan {
              phony mt-check-md-headers target generates them all and \
              reports that there is nothing to check in single-target \
              builds."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 6: per-target gencondmd and insn-conditions.md — the
+/// single-target build's chokepoint, reproduced per target.
+/// genconditions is an rtl-reading generator that includes tm.h, so
+/// it is built in the target's context like genpreds; the
+/// gencondmd.cc it emits is genuine target code (it evaluates every
+/// md condition against the target's headers), compiled with
+/// -Imt-<tag> first and the same -fkeep-inline-functions filter-out
+/// as the single-target rule, and linked like the single-target
+/// gencondmd (errors + libiberty only). The run produces
+/// mt-<tag>/insn-conditions.md with the target's own pattern
+/// elision; insn-conditions.md carries no self-referential banner,
+/// so byte-identity with the target's cross build is the gate. The
+/// mt-check-conditions gate prints per-target elision counts, the
+/// plan's first-line diagnostic for a wrong target context.
+fn conditions_commit() -> CommitPlan {
+    let add_conditions_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c6-makefile-conditions",
+            concat!(
+                ".PHONY: mt-check-md-headers\n",
+                "mt-check-md-headers:\n",
+                "\t@echo \"mt-check-md-headers: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-conditions.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![add_conditions_rules],
+        log: vec![LogEntry::new(
+            "gcc/Makefile.in",
+            Some("mt-check-conditions"),
+            "New target, with the per-target genconditions, gencondmd \
+             and insn-conditions.md rules behind it.",
+        )],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/06-insn-conditions".into(),
+        title: "Build each enabled target's insn-conditions.md in \
+                multi-target builds"
+            .into(),
+        body: vec![
+            "Pattern elision — dropping md patterns whose conditions a \
+             compiled gencondmd can prove never true — is per target, \
+             so multi-target builds now reproduce the single-target \
+             chokepoint once per enabled target. genconditions is an \
+             rtl-reading generator and includes tm.h, so it is built in \
+             the target's context like genpreds. The gencondmd.cc it \
+             emits is genuine target code, evaluating every md \
+             condition against the target's own headers; it is \
+             compiled inside the target's header context, with the \
+             same -fkeep-inline-functions filter-out as the \
+             single-target rule, and linked exactly like the \
+             single-target gencondmd. Running it produces \
+             mt-<tag>/insn-conditions.md with the target's own pattern \
+             elision, byte-identical to the file the target's cross \
+             build produces. The phony mt-check-conditions target \
+             builds every enabled target's file and reports how many \
+             conditions each target decided at build time — a \
+             surprising count is the first sign of a wrong target \
+             context — and reports that there is nothing to check in \
+             single-target builds. Nothing consumes these files yet; \
+             the per-target generator runs that read them come next."
                 .to_string(),
         ],
         transforms: vec![transform],
