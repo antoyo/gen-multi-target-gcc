@@ -58,6 +58,12 @@ mt_target_code_prerequisites = mt-%/tm.h mt-%/tm_p.h \
   mt-%/insn-attr.h mt-%/insn-attr-common.h mt-%/insn-opinit.h \
   mt-%/tm-constrs.h
 
+# The same list with every tag substituted in: object rules whose stem
+# spans tag and file cannot take per-tag pattern prerequisites, so
+# they conservatively depend on every tag's headers.
+mt_target_code_headers_all = $(foreach mt_tag,$(multi_target_tags), \
+	$(subst %,$(mt_tag),$(mt_target_code_prerequisites)))
+
 $(multi_target_tags:%=mt-%/s-tmp-emit): mt-%/s-tmp-emit: \
   build/mt-%/genemit$(build_exeext) mt-%/insn-conditions.md \
   mt-config-%.sh $(mt_target_code_prerequisites)
@@ -80,7 +86,7 @@ mt_insn_emit_objects = $(mt_insn_emit_sources:.cc=.o)
 $(mt_insn_emit_sources): $(multi_target_tags:%=mt-%/s-tmp-emit) ; @true
 
 $(mt_insn_emit_objects): mt-%.o: mt-%.cc $(CONFIG_H) tree-check.h \
-  all-tree.def gtype-desc.h genrtl.h
+  all-tree.def gtype-desc.h genrtl.h $(mt_target_code_headers_all)
 	$(COMPILER) -c $(ALL_COMPILERFLAGS) \
 	  -I mt-$(patsubst %/,%,$(dir $*)) $(ALL_CPPFLAGS) -o $@ $<
 

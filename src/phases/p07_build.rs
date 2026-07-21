@@ -39,6 +39,7 @@ impl Phase for MultiTargetBuild {
             insn_headers_commit(),
             mt_prefix_commit(),
             emit_units_commit(),
+            recog_units_commit(),
         ])
     }
 }
@@ -1042,6 +1043,200 @@ fn emit_units_commit() -> CommitPlan {
              links these objects yet; the registry wiring that puts \
              them into the compiler binaries comes once every \
              generated unit exists."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 10: per-target genrecog. The recognizer's symbol surface —
+/// recog/split_insns/peephole2_insns roots, the numbered
+/// subroutines, and the gen_split_/gen_peephole2_ externs whose
+/// definitions insn-emit.cc carries — renames through macros
+/// genrecog emits itself: subroutine and gen_ macros land in
+/// insn-recog.h (included by every insn-recog file and nothing
+/// else), root macros precede their definitions. The gen_ macros are
+/// constructed identically to genemit's, so the two generators agree
+/// by construction. The recog units join the same object-compile
+/// pattern and the nm audit; its rules land inside the emit block so
+/// the audit's prerequisite list sees the recog variables (make
+/// expands prerequisites at read time).
+fn recog_units_commit() -> CommitPlan {
+    let rename_subroutines = Edit::Anchored {
+        file: "gcc/genrecog.cc".into(),
+        anchor: Anchor::once(
+            "p07c10-genrecog-subroutines",
+            concat!(
+                "    end = end_header;\n",
+                "\n",
+                "  switch (os->type)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            format!(
+                "    end = end_header;\n\n{}  switch (os->type)\n",
+                include_str!(
+                    "../../templates/gcc/snippets/p07-genrecog-rename.cc"
+                )
+            ),
+        ),
+    };
+
+    let rename_patterns = Edit::Anchored {
+        file: "gcc/genrecog.cc".into(),
+        anchor: Anchor::once(
+            "p07c10-genrecog-patterns",
+            concat!(
+                "  if (!in_header)\n",
+                "    fprintf (f, \"\\nint\\npattern%d (\", ",
+                "routine->pattern_id);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "  if (in_header && mt_prefix)\n",
+                "    fprintf (f, \"\\n#define pattern%d %spattern%d\",\n",
+                "\t     routine->pattern_id, mt_prefix, ",
+                "routine->pattern_id);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_gen_split = Edit::Anchored {
+        file: "gcc/genrecog.cc".into(),
+        anchor: Anchor::once(
+            "p07c10-genrecog-gen-split",
+            concat!(
+                "\t  fprintf (header, \"extern rtx_insn *gen_split_%d \"\n",
+                "\t\t   \"(rtx_insn *, rtx *);\\n\", info.index);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "\t  if (mt_prefix)\n",
+                "\t    fprintf (header, \"#define gen_split_%d ",
+                "%sgen_split_%d\\n\",\n",
+                "\t\t     info.index, mt_prefix, info.index);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rename_gen_peephole2 = Edit::Anchored {
+        file: "gcc/genrecog.cc".into(),
+        anchor: Anchor::once(
+            "p07c10-genrecog-gen-peephole2",
+            concat!(
+                "\t  fprintf (header, \"extern rtx_insn ",
+                "*gen_peephole2_%d \"\n",
+                "\t\t   \"(rtx_insn *, rtx *);\\n\", info.index);\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "\t  if (mt_prefix)\n",
+                "\t    fprintf (header, \"#define gen_peephole2_%d ",
+                "%sgen_peephole2_%d\\n\",\n",
+                "\t\t     info.index, mt_prefix, info.index);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_recog_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c10-makefile-recog",
+            concat!(
+                "# The collision audit: with the rename macros in effect, ",
+                "the targets'\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!("../../templates/gcc/snippets/p07-makefile-recog.txt")
+                .to_string(),
+        ),
+    };
+
+    let extend_audit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c10-makefile-audit",
+            "mt-check-symbols: $(mt_insn_emit_objects)\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt-check-symbols: $(mt_insn_emit_objects) ",
+                "$(mt_insn_recog_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            rename_subroutines,
+            rename_patterns,
+            rename_gen_split,
+            rename_gen_peephole2,
+            add_recog_rules,
+            extend_audit,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genrecog.cc",
+                Some("print_subroutine"),
+                "Emit the rename macro when --mt-prefix is given.",
+            ),
+            LogEntry::new(
+                "gcc/genrecog.cc",
+                Some("print_pattern"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/genrecog.cc",
+                Some("main"),
+                "Likewise for the gen_split and gen_peephole2 \
+                 declarations.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-symbols"),
+                "Run genrecog per enabled target, compile the per-target \
+                 insn-recog files and include them in the symbol audit.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/10-recog-units".into(),
+        title: "Compile each target's insn-recog units in multi-target \
+                builds"
+            .into(),
+        body: vec![
+            "genrecog now runs once per enabled target with --mt-prefix, \
+             and the per-target insn-recog files compile inside the \
+             target's header context, joining insn-emit in the symbol \
+             audit. The recognizer's whole symbol surface renames \
+             through macros genrecog emits itself: the numbered \
+             subroutines' and shared pattern routines' macros land in \
+             insn-recog.h, which every \
+             insn-recog file includes and nothing else does; the root \
+             recog, split_insns and peephole2_insns macros precede \
+             their definitions; and the gen_split_ and gen_peephole2_ \
+             macros accompany the extern declarations of the routines \
+             insn-emit.cc defines, constructed exactly as genemit \
+             constructs them, so the defining and the calling \
+             translation units agree by construction. Core callers \
+             already reach the recognizer through the backend \
+             descriptor's entry points. genrecog embeds its -H \
+             argument as the include name in the files it emits, so \
+             the per-target run executes inside mt-<tag>/ and writes \
+             insn-recog.h in place, exactly as the single-target run \
+             does in the build directory."
                 .to_string(),
         ],
         transforms: vec![transform],
