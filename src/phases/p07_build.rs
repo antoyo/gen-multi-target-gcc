@@ -33,6 +33,8 @@ impl Phase for MultiTargetBuild {
             capture_config_commit(config),
             mode_machinery_commit(),
             tm_header_commit(config),
+            options_commit(),
+            md_context_headers_commit(config),
         ])
     }
 }
@@ -249,6 +251,242 @@ fn tm_header_commit(config: &Config) -> CommitPlan {
              transformation the main configuration applies. The phony \
              mt-check-tm target generates every enabled target's tm.h \
              and reports that there is nothing to check in single-target \
+             builds."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 4: per-target options.h. This must precede the md-context
+/// commit: the rtl-reader objects compiled in a target's context
+/// include tm.h unguarded even as generator files, and the target's
+/// tm.h chain starts with options.h. The per-target optionlist reuses
+/// the p06 two-block gather verbatim — the common and language block
+/// is byte-identical for every target (same input files, same awk),
+/// the target block gathers the captured mt_extra_options — so the
+/// primary tag's options.h is byte-identical to the build's own.
+fn options_commit() -> CommitPlan {
+    let add_options_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c4-makefile-options",
+            concat!(
+                ".PHONY: mt-check-tm\n",
+                "mt-check-tm:\n",
+                "\t@echo \"mt-check-tm: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-options.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![add_options_rules],
+        log: vec![LogEntry::new(
+            "gcc/Makefile.in",
+            Some("mt-check-options"),
+            "New target, with each enabled target's optionlist and \
+             options.h rules behind it.",
+        )],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/04-options".into(),
+        title: "Generate each enabled target's options.h in multi-target \
+                builds"
+            .into(),
+        body: vec![
+            "Everything compiled in a target's context includes the \
+             target's options.h, through tm.h, so multi-target builds \
+             now generate one per enabled target. The per-target \
+             optionlist is built exactly like the main configuration's: \
+             the common and language block first — the same input files \
+             through the same opt-gather.awk run, so it is byte-identical \
+             for every enabled target, which is what keeps the common \
+             option enumerators build-wide constants — then the \
+             BeginTargetOptions marker, then the target's own options \
+             from the captured extra_options list. The same opth-gen.awk \
+             turns it into mt-<tag>/options.h, and the primary target's \
+             file comes out byte-identical to the build's own options.h. \
+             The phony mt-check-options target generates every enabled \
+             target's options.h and reports that there is nothing to \
+             check in single-target builds."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 5: per-target md-context headers — everything a generator
+/// program compiled in the target's context (gencondmd, next commit)
+/// includes: the native insn-modes.h and insn-modes-inline.h (from
+/// the per-target genmodes; distinct from the union headers, which
+/// serve core compilation), insn-constants.h (genconstants over the
+/// target's md), tm-preds.h and tm-constrs.h (genpreds -h / -c), and
+/// tm_p.h (mkconfig.sh inside mt-<tag>/, like tm.h). An md file's
+/// mode names resolve against the mode table linked into the reading
+/// generator (the aarch64 md names CCFPE, unknown to a
+/// primary-context genpreds) and reader behavior sized by
+/// NUM_MACHINE_MODES is compiled in, so genpreds is built once per
+/// target in the target's own context, exactly as its cross build
+/// does: per-target compiles of the objects that include tm.h or the
+/// mode tables (rtl, read-rtl, gensupport, print-rtl,
+/// min-insn-modes, genpreds itself), the mode-free reader
+/// infrastructure shared. genconstants reads only md constants, so
+/// the shared binary serves every target. Every md run reads
+/// common.md first, exactly like the configured target's $(md_file).
+/// tm_p.h needs its include list
+/// finished at the end of configure like tm.h's: tm-preds.h is
+/// appended to tm_p_file after the capture (uniformly), so the
+/// finish block grows mt_tm_p_include_list — the main configuration's
+/// own for the primary, the same append-and-transform for
+/// secondaries.
+fn md_context_headers_commit(config: &Config) -> CommitPlan {
+    let finish_primary_tm_p = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c5-finish-primary-tm-p",
+            "\techo \"mt_tm_include_list='$tm_include_list'\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\techo \"mt_tm_include_list='$tm_include_list'\"\n",
+                "\techo \"mt_tm_p_include_list='$tm_p_include_list'\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let finish_secondary_tm_p = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c5-finish-secondary-tm-p",
+            concat!(
+                "\t{ echo \"# Finished at the end of configure.\"\n",
+                "\t  echo \"mt_tm_include_list='$mt_include_list'\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tmt_p_include_list=\n",
+                "\tfor f in $mt_tm_p_file tm-preds.h; do\n",
+                "\t  case $f in\n",
+                "\t    tm-preds.h )\n",
+                "\t      mt_p_include_list=\"$mt_p_include_list $f\"\n",
+                "\t      ;;\n",
+                "\t    * )\n",
+                "\t      mt_p_include_list=\"$mt_p_include_list config/$f\"\n",
+                "\t      ;;\n",
+                "\t  esac\n",
+                "\tdone\n",
+                "\t{ echo \"# Finished at the end of configure.\"\n",
+                "\t  echo \"mt_tm_include_list='$mt_include_list'\"\n",
+                "\t  echo \"mt_tm_p_include_list='$mt_p_include_list'\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_header_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c5-makefile-md-headers",
+            concat!(
+                ".PHONY: mt-check-options\n",
+                "mt-check-options:\n",
+                "\t@echo \"mt-check-options: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-md-headers.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let transform = Transform {
+        edits: vec![
+            finish_primary_tm_p,
+            finish_secondary_tm_p,
+            add_header_rules,
+            regenerate_configure,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/configure.ac",
+                None,
+                "Also append mt_tm_p_include_list to each mt-config file.",
+            ),
+            LogEntry::new("gcc/configure", None, "Regenerate."),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-md-headers"),
+                "New target, with each enabled target's insn-modes.h, \
+                 insn-modes-inline.h, insn-constants.h, tm-preds.h, \
+                 tm-constrs.h and tm_p.h rules behind it.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/05-md-context-headers".into(),
+        title: "Generate each target's md-context headers in multi-target \
+                builds"
+            .into(),
+        body: vec![
+            "The next step, a per-target gencondmd, is compiled in the \
+             target's own context, and that compile includes a set of \
+             generated headers beyond tm.h; multi-target builds now \
+             generate them per enabled target. The native insn-modes.h \
+             and insn-modes-inline.h come from the target's own \
+             genmodes, exactly mirroring the target's cross build — \
+             they are distinct from the union headers, which serve core \
+             compilation. Every md run reads common.md plus the target's \
+             md file, matching the configured target's md_file exactly. \
+             An md file's mode names resolve against the mode table \
+             linked into the reading generator, and rtl reader behavior \
+             sized by NUM_MACHINE_MODES is compiled in, so tm-preds.h \
+             and tm-constrs.h come from a per-target genpreds built in \
+             the target's own context, exactly as the target's cross \
+             build builds it: the objects compiled per target are those \
+             that include tm.h or the mode tables, and the mode-free \
+             reader infrastructure stays shared. insn-constants.h \
+             comes from the shared genconstants, which reads only the \
+             md constants and never a mode name. A tm_file entry with a \
+             ./ prefix names a header the target's own makefile \
+             fragments generate in the build directory, like m68k's \
+             sysroot-suffix.h, so the captured tmake_file fragments run \
+             as an isolated sub-make inside mt-<tag>/ to produce them; \
+             targets without such entries skip the sub-make. tm_p.h is \
+             generated like tm.h, by mkconfig.sh \
+             running inside mt-<tag>/, and its include list is finished \
+             at the end of configure the same way: tm-preds.h joins \
+             tm_p_file only after the capture, uniformly for every \
+             target, so the finish block appends mt_tm_p_include_list — \
+             the main configuration's own value for the primary target, \
+             the same append and transformation for secondaries. The \
+             phony mt-check-md-headers target generates them all and \
+             reports that there is nothing to check in single-target \
              builds."
                 .to_string(),
         ],
