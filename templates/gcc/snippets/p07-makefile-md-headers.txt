@@ -77,10 +77,12 @@ $(multi_target_tags:%=mt-%/stamp-build-headers): \
 # build builds it.  The objects compiled per target are those that
 # include tm.h or the mode tables; the mode-free reader
 # infrastructure stays shared, as does genconstants, which reads only
-# the md constants.
+# the md constants.  The shared prerequisites cover the build-dir
+# headers a generator compile reaches — hash-table.h pulls in
+# gtype-desc.h, and rtl.h pulls in genrtl.h in generator files.
 mt_context_prerequisites = mt-%/tm.h mt-%/options.h \
   mt-%/insn-constants.h mt-%/insn-modes.h mt-%/insn-modes-inline.h \
-  mt-%/stamp-build-headers
+  mt-%/stamp-build-headers $(HASH_TABLE_H) genrtl.h
 
 $(multi_target_tags:%=build/mt-%/min-insn-modes.o): \
   build/mt-%/min-insn-modes.o: mt-%/min-insn-modes.cc \

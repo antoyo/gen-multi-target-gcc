@@ -36,6 +36,7 @@ impl Phase for MultiTargetBuild {
             options_commit(),
             md_context_headers_commit(config),
             conditions_commit(),
+            insn_headers_commit(),
         ])
     }
 }
@@ -569,6 +570,79 @@ fn conditions_commit() -> CommitPlan {
              context — and reports that there is nothing to check in \
              single-target builds. Nothing consumes these files yet; \
              the per-target generator runs that read them come next."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 7: the per-target simple insn header generators — genattr,
+/// genattr-common, gencodes, genconfig, genflags and gentarget-def —
+/// run over the target's md plus its insn-conditions.md, so each
+/// header carries the target's own pattern elision. Every generator
+/// is compiled and linked in the target's context like genpreds
+/// (uniform, and their objects include tm.h), so the outputs are
+/// byte-identical to the target's cross build; the banners carry
+/// fixed program names, so the gate is full byte-identity. No symbol
+/// renaming yet: headers declare, they do not define, so nothing
+/// collides until the generated translation units land, and the
+/// rename prologue arrives with them.
+fn insn_headers_commit() -> CommitPlan {
+    let add_insn_header_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c7-makefile-insn-headers",
+            concat!(
+                ".PHONY: mt-check-conditions\n",
+                "mt-check-conditions:\n",
+                "\t@echo \"mt-check-conditions: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-insn-headers.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![add_insn_header_rules],
+        log: vec![LogEntry::new(
+            "gcc/Makefile.in",
+            Some("mt-check-insn-headers"),
+            "New target, with each enabled target's insn-attr.h, \
+             insn-attr-common.h, insn-codes.h, insn-config.h, \
+             insn-flags.h and insn-target-def.h rules behind it.",
+        )],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/07-insn-headers".into(),
+        title: "Generate each target's insn headers in multi-target builds"
+            .into(),
+        body: vec![
+            "The simple insn header generators — genattr, \
+             genattr-common, gencodes, genconfig, genflags and \
+             gentarget-def — now run once per enabled target, over the \
+             target's md and the insn-conditions.md the previous patch \
+             taught the build to produce, so every header carries the \
+             target's own pattern elision. Each generator is compiled \
+             and linked in the target's context, like genpreds, and \
+             its output is byte-identical to what the target's cross \
+             build generates. The headers only declare — CODE_FOR_ \
+             enumerators, HAVE_ macros, gen_ prototypes, attribute \
+             enumerations and the hook initializer glue — so nothing \
+             collides at link yet; the symbol renaming that keeps \
+             several targets' generated definitions apart arrives with \
+             the generated translation units that need it. The phony \
+             mt-check-insn-headers target generates them all and \
+             reports that there is nothing to check in single-target \
+             builds."
                 .to_string(),
         ],
         transforms: vec![transform],
