@@ -50,6 +50,7 @@ impl Phase for MultiTargetBuild {
             options_units_commit(),
             gt_headers_commit(),
             port_units_commit(config),
+            poly_coeffs_commit(),
         ])
     }
 }
@@ -3831,6 +3832,52 @@ fn port_units_commit(config: &Config) -> CommitPlan {
         ),
     };
 
+    let genattr_length_getter = Edit::Anchored {
+        file: "gcc/genattr.cc".into(),
+        anchor: Anchor::once(
+            "p07c20-genattr-length-getter",
+            concat!(
+                "  printf (\"#define HAVE_ATTR_%s 1\\n\", ",
+                "XSTR (attr, 0));\n",
+                "\n",
+                "  mt_prefix_define (\"get_attr_\", XSTR (attr, 0));\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"#define HAVE_ATTR_%s 1\\n\", ",
+                "XSTR (attr, 0));\n",
+                "\n",
+                "  /* The length attribute's getter is final.cc's, not\n",
+                "     generated code: it reads the lengths\n",
+                "     shorten_branches stored, and stays shared.  */\n",
+                "  if (strcmp (XSTR (attr, 0), \"length\") != 0)\n",
+                "    mt_prefix_define (\"get_attr_\", ",
+                "XSTR (attr, 0));\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_definition = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-backend-definition",
+            concat!(
+                "BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o \\\n",
+                "\ttarget-backend-def.o libbackend.a main.o \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "BACKEND = $(EXTRA_BACKEND_OBJS) target-registry.o \\\n",
+                "\ttarget-backend-def.o $(mt_backend_objects) \\\n",
+                "\tlibbackend.a main.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let tm_header_rename = Edit::Anchored {
         file: "gcc/Makefile.in".into(),
         anchor: Anchor::once(
@@ -3936,7 +3983,6 @@ fn port_units_commit(config: &Config) -> CommitPlan {
                 "\tmt-$(mt_tag)/target-backend-def.o) \\\n",
                 "\t$(mt_port_objects)\n",
                 "mt_port_objects = @multi_target_port_objects@\n",
-                "BACKEND += $(mt_backend_objects)\n",
             )
             .to_string(),
         ),
@@ -3977,6 +4023,8 @@ fn port_units_commit(config: &Config) -> CommitPlan {
             config_gcc_default,
             config_gcc_aarch64,
             config_gcc_i386,
+            genattr_length_getter,
+            backend_definition,
             tm_header_rename,
             tm_header_comment,
             fragments_stamp,
@@ -3995,6 +4043,13 @@ fn port_units_commit(config: &Config) -> CommitPlan {
                 "gcc/Makefile.in",
                 Some("mt_backend_objects"),
                 "Link them.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("BACKEND"),
+                "Place the targets' objects ahead of libbackend.a, so \
+                 that references only they make still pull the \
+                 archive's members.",
             ),
             LogEntry::new(
                 "gcc/Makefile.in",
@@ -4020,6 +4075,12 @@ fn port_units_commit(config: &Config) -> CommitPlan {
                  capture multi_target_port_products.",
             ),
             LogEntry::new("gcc/configure", None, "Regenerate."),
+            LogEntry::new(
+                "gcc/genattr.cc",
+                None,
+                "Do not rename the length attribute's getter; \
+                 final.cc owns it.",
+            ),
         ],
     };
 
@@ -4046,7 +4107,14 @@ fn port_units_commit(config: &Config) -> CommitPlan {
              own offsets, and the audit showed the copies colliding \
              across blobs. The ports' other exports carry their port \
              prefixes, and the extended collision audit now covers \
-             them all."
+             them all. Two consequences of ports entering the link \
+             surface here: the targets' objects move ahead of \
+             libbackend.a, because a reference only a blob makes — \
+             aarch64's load-pair pass deriving from core's \
+             pair-fusion — must still pull the archive's member; and \
+             genattr stops renaming the length attribute's getter, \
+             which is final.cc's shared reader of shorten_branches \
+             results, not generated code."
                 .to_string(),
             "A port source resolves by its object's name under \
              config/, where ports keep every such source — the \
@@ -4079,5 +4147,531 @@ fn port_units_commit(config: &Config) -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 21: the poly_int coefficient superset. genmodes gains
+/// --mt-poly-coeffs=<n>; a multi-target build computes the superset
+/// of the enabled targets' counts from their mode dumps and stamps
+/// every insn-modes.h with it, plus MT_NATIVE_POLY_COEFFS for the
+/// target's own count — the macro coretypes.h already gates the
+/// checked scalar conversion on (p05's landed surface). This makes
+/// every translation unit of a multi-target build agree on the
+/// poly_int template parameter, resolving the cross-blob link.
+fn poly_coeffs_commit() -> CommitPlan {
+    let genmodes_variables = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-zero-coeffs",
+            concat!(
+                "/* Text to add to the constant part of a poly_int \
+                 initializer in\n",
+                "   order to fill out te whole structure.  */\n",
+                "#if NUM_POLY_INT_COEFFS == 1\n",
+                "#define ZERO_COEFFS \"\"\n",
+                "#elif NUM_POLY_INT_COEFFS == 2\n",
+                "#define ZERO_COEFFS \", 0\"\n",
+                "#else\n",
+                "#error \"Unknown value of NUM_POLY_INT_COEFFS\"\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The number of coefficients the emitted poly_int \
+                 initializers\n",
+                "   carry: the native NUM_POLY_INT_COEFFS, or the \
+                 superset of every\n",
+                "   enabled target's count that a multi-target build \
+                 passes through\n",
+                "   --mt-poly-coeffs.  */\n",
+                "static unsigned int poly_coeffs = \
+                 NUM_POLY_INT_COEFFS;\n",
+                "static bool mt_poly_override = false;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_helper = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-tagged-printf",
+            concat!(
+                "#define tagged_printf(FMT, ARG, TAG) do {\t\t\\\n",
+                "  int count_ = printf (\"  \" FMT \",\", ARG);\t\t\\\n",
+                "  printf (\"%*s/* %s */\\n\", 27 - count_, \"\", \
+                 TAG);\t\\\n",
+                "} while (0)\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-genmodes-poly-emit.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_precision = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-precision",
+            concat!(
+                "    if (m->precision != (unsigned int)-1)\n",
+                "      tagged_printf (\"{ %u\" ZERO_COEFFS \" }\", \
+                 m->precision, m->name);\n",
+                "    else\n",
+                "      tagged_printf (\"{ %u * BITS_PER_UNIT\" \
+                 ZERO_COEFFS \" }\",\n",
+                "\t\t     m->bytesize, m->name);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    if (m->precision != (unsigned int)-1)\n",
+                "      tagged_poly_printf (\"%u\", m->precision, \
+                 m->name);\n",
+                "    else\n",
+                "      tagged_poly_printf (\"%u * BITS_PER_UNIT\", \
+                 m->bytesize, m->name);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_size = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-size",
+            "    tagged_printf (\"{ %u\" ZERO_COEFFS \" }\", \
+             m->bytesize, m->name);\n",
+        ),
+        operation: Operation::Replace(
+            "    tagged_poly_printf (\"%u\", m->bytesize, m->name);\n"
+                .to_string(),
+        ),
+    };
+
+    let genmodes_nunits = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-nunits",
+            "    tagged_printf (\"{ %u\" ZERO_COEFFS \" }\", \
+             m->ncomponents, m->name);\n",
+        ),
+        operation: Operation::Replace(
+            "    tagged_poly_printf (\"%u\", m->ncomponents, \
+             m->name);\n"
+                .to_string(),
+        ),
+    };
+
+    let genmodes_header_define = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-header-define",
+            "  printf (\"#define NUM_POLY_INT_COEFFS %d\\n\", \
+             NUM_POLY_INT_COEFFS);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"#define NUM_POLY_INT_COEFFS %u\\n\", \
+                 poly_coeffs);\n",
+                "  if (mt_poly_override)\n",
+                "    printf (\"#define MT_NATIVE_POLY_COEFFS %d\\n\",\n",
+                "\t    NUM_POLY_INT_COEFFS);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_arguments = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p07c21-genmodes-arguments",
+            concat!(
+                "  if (argc == 1)\n",
+                "    ;\n",
+                "  else if (argc == 2 && !strcmp (argv[1], \"-h\"))\n",
+                "    gen_header = true;\n",
+                "  else if (argc == 2 && !strcmp (argv[1], \"-i\"))\n",
+                "    gen_inlines = true;\n",
+                "  else if (argc == 2 && !strcmp (argv[1], \"-m\"))\n",
+                "    gen_min = true;\n",
+                "  else if (argc == 2 && !strcmp (argv[1], \"-X\"))\n",
+                "    gen_dump = true;\n",
+                "  else\n",
+                "    {\n",
+                "      error (\"usage: %s [-h|-i|-m|-X] > file\", \
+                 progname);\n",
+                "      return FATAL_EXIT_CODE;\n",
+                "    }\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/p07-genmodes-poly-args.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let machmode_fixed_size = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p07c21-machmode-fixed-size",
+            concat!(
+                "/* Always treat machine modes as fixed-size while ",
+                "compiling code specific\n",
+                "   to targets that have no variable-size modes.  */\n",
+                "#if defined (IN_TARGET_CODE) && ",
+                "NUM_POLY_INT_COEFFS == 1\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Always treat machine modes as fixed-size while ",
+                "compiling code specific\n",
+                "   to targets that have no variable-size modes.  In a ",
+                "multi-target\n",
+                "   build every unit compiles at the coefficient ",
+                "superset, and the\n",
+                "   code of a target with no variable-size modes of ",
+                "its own keeps the\n",
+                "   fixed-size view of them.  */\n",
+                "#if defined (IN_TARGET_CODE) \\\n",
+                "    && (NUM_POLY_INT_COEFFS == 1 \\\n",
+                "\t|| (defined (MT_NATIVE_POLY_COEFFS) \\\n",
+                "\t    && MT_NATIVE_POLY_COEFFS == 1))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let primary_modes_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-primary-modes-rules",
+            concat!(
+                "s-modes: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) > \
+                 tmp-modes.cc\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change tmp-modes.cc \
+                 insn-modes.cc\n",
+                "\t$(STAMP) s-modes\n",
+                "\n",
+                "s-modes-h: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -h > \
+                 tmp-modes.h\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change tmp-modes.h \
+                 insn-modes.h\n",
+                "\t$(STAMP) s-modes-h\n",
+                "\n",
+                "s-modes-inline-h: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -i > \
+                 tmp-modes-inline.h\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change \
+                 tmp-modes-inline.h \\\n",
+                "\t  insn-modes-inline.h\n",
+                "\t$(STAMP) s-modes-inline-h\n",
+                "\n",
+                "s-modes-m: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -m > \
+                 tmp-min-modes.cc\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change \
+                 tmp-min-modes.cc min-insn-modes.cc\n",
+                "\t$(STAMP) s-modes-m\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "s-modes: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) \
+                 $(mt_poly_flag) \\\n",
+                "\t  > tmp-modes.cc\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change tmp-modes.cc \
+                 insn-modes.cc\n",
+                "\t$(STAMP) s-modes\n",
+                "\n",
+                "s-modes-h: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -h \
+                 $(mt_poly_flag) \\\n",
+                "\t  > tmp-modes.h\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change tmp-modes.h \
+                 insn-modes.h\n",
+                "\t$(STAMP) s-modes-h\n",
+                "\n",
+                "s-modes-inline-h: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -i \
+                 $(mt_poly_flag) \\\n",
+                "\t  > tmp-modes-inline.h\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change \
+                 tmp-modes-inline.h \\\n",
+                "\t  insn-modes-inline.h\n",
+                "\t$(STAMP) s-modes-inline-h\n",
+                "\n",
+                "s-modes-m: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) -m \
+                 $(mt_poly_flag) \\\n",
+                "\t  > tmp-min-modes.cc\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change \
+                 tmp-min-modes.cc min-insn-modes.cc\n",
+                "\t$(STAMP) s-modes-m\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let per_tag_modes_h = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-per-tag-modes-h",
+            concat!(
+                "$(multi_target_tags:%=mt-%/insn-modes.h): \
+                 mt-%/insn-modes.h: \\\n",
+                "  build/mt-%/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -h \
+                 \\\n",
+                "\t  > tmp-mt-$*-modes.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(multi_target_tags:%=mt-%/insn-modes.h): \
+                 mt-%/insn-modes.h: \\\n",
+                "  build/mt-%/genmodes$(build_exeext) mt-poly-coeffs\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -h \
+                 \\\n",
+                "\t  $(mt_poly_flag) > tmp-mt-$*-modes.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let per_tag_modes_inline = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-per-tag-modes-inline",
+            concat!(
+                "$(multi_target_tags:%=mt-%/insn-modes-inline.h): \\\n",
+                "  mt-%/insn-modes-inline.h: \
+                 build/mt-%/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -i \
+                 \\\n",
+                "\t  > tmp-mt-$*-modes-inline.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(multi_target_tags:%=mt-%/insn-modes-inline.h): \\\n",
+                "  mt-%/insn-modes-inline.h: \
+                 build/mt-%/genmodes$(build_exeext) \\\n",
+                "  mt-poly-coeffs\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -i \
+                 \\\n",
+                "\t  $(mt_poly_flag) > tmp-mt-$*-modes-inline.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let per_tag_min_modes = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-per-tag-min-modes",
+            concat!(
+                "$(multi_target_tags:%=mt-%/min-insn-modes.cc): \
+                 mt-%/min-insn-modes.cc: \\\n",
+                "  build/mt-%/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -m \
+                 \\\n",
+                "\t  > tmp-mt-$*-min-modes.cc\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(multi_target_tags:%=mt-%/min-insn-modes.cc): \
+                 mt-%/min-insn-modes.cc: \\\n",
+                "  build/mt-%/genmodes$(build_exeext) mt-poly-coeffs\n",
+                "\t$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -m \
+                 \\\n",
+                "\t  $(mt_poly_flag) > tmp-mt-$*-min-modes.cc\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let target_code_mode_headers = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-target-code-mode-headers",
+            "  mt-%/tm-constrs.h mt-%/mt-options-pad.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt-%/tm-constrs.h mt-%/mt-options-pad.h \\\n",
+                "  mt-%/insn-modes.h mt-%/insn-modes-inline.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_poly_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c21-makefile-poly-coeffs",
+            concat!(
+                ".PHONY: mt-check-port-units\n",
+                "mt-check-port-units:\n",
+                "\t@echo \"mt-check-port-units: not a multi-target \
+                 build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-poly-coeffs.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            genmodes_variables,
+            genmodes_helper,
+            genmodes_precision,
+            genmodes_size,
+            genmodes_nunits,
+            genmodes_header_define,
+            genmodes_arguments,
+            machmode_fixed_size,
+            target_code_mode_headers,
+            primary_modes_rules,
+            per_tag_modes_h,
+            per_tag_modes_inline,
+            per_tag_min_modes,
+            add_poly_rules,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-poly-coeffs"),
+                "New target; compute the superset of the enabled \
+                 targets' poly_int coefficient counts.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-modes, s-modes-h, s-modes-inline-h, s-modes-m"),
+                "Pass it to genmodes in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some(
+                    "mt-%/insn-modes.h, mt-%/insn-modes-inline.h, \
+                     mt-%/min-insn-modes.cc",
+                ),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_target_code_prerequisites"),
+                "Add the per-target mode headers; the superset makes \
+                 them an input that changes.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("poly_coeffs, mt_poly_override"),
+                "New variables.",
+            ),
+            LogEntry::new("gcc/genmodes.cc", Some("ZERO_COEFFS"), "Delete."),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("tagged_poly_printf"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some(
+                    "emit_mode_precision, emit_mode_size, \
+                     emit_mode_nunits",
+                ),
+                "Use it.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("emit_insn_modes_h"),
+                "Emit the requested coefficient count and \
+                 MT_NATIVE_POLY_COEFFS.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("main"),
+                "Parse --mt-poly-coeffs.",
+            ),
+            LogEntry::new(
+                "gcc/machmode.h",
+                Some("ONLY_FIXED_SIZE_MODES"),
+                "Keep the fixed-size view in the code of a target \
+                 whose native coefficient count is 1.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/21-poly-coeffs".into(),
+        title: "Compile multi-target builds at one poly_int width"
+            .into(),
+        body: vec![
+            "A multi-target compiler links one set of poly_int entry \
+             points, so every translation unit must agree on the \
+             template's coefficient count: the aarch64 blob calls \
+             core routines at two coefficients, and a coefficient-1 \
+             core cannot provide them. Every insn-modes.h of a \
+             multi-target build — the build's own and each target's — \
+             now carries the superset of the enabled targets' counts, \
+             computed from the targets' mode dumps, which depend only \
+             on the mode definitions. Core code is \
+             coefficient-generic by policy, native two-coefficient \
+             builds prove it daily, and the checked scalar conversion \
+             that coretypes.h enables from MT_NATIVE_POLY_COEFFS — \
+             only under IN_TARGET_CODE, and only for a target whose \
+             native count is lower than the build's — keeps a \
+             coefficient-1 port's scalar idioms compiling, with the \
+             is_constant assertion catching any value that actually \
+             uses the higher coefficients. The same target code also \
+             keeps ONLY_FIXED_SIZE_MODES, since none of its own modes \
+             are variable-sized: the mode accessors keep returning \
+             scalars there, exactly as in the target's native build."
+                .to_string(),
+            "genmodes therefore gains --mt-poly-coeffs=<n>: the \
+             emitted initializers pad their poly_int constants to the \
+             requested count through the new tagged_poly_printf, \
+             which reproduces the native output byte for byte when no \
+             override is given, and insn-modes.h states the override \
+             next to the target's own count. The option refuses a \
+             count that does not cover the native one. Single-target \
+             builds never pass the option and are unchanged; the \
+             degenerate self-mode configuration passes its own count, \
+             so its conversion gate stays exactly the native one."
+                .to_string(),
+            "The superset changes only the unused upper coefficients \
+             of a coefficient-1 target's values, and every structure \
+             they size grows identically in every translation unit of \
+             the build. The remaining gap to a complete three-target \
+             link is the secondary targets' common/config objects, \
+             which their renamed option tables reference; those land \
+             with the driver and activation work."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "dot, space, space, end of comment".into(),
+            "there should be no space before a left square bracket"
+                .into(),
+        ],
     }
 }
