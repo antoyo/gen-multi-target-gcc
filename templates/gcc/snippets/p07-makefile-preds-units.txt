@@ -40,6 +40,7 @@ mt-union/insn-modes-inline.h: mt-insn-modes-inline.h \
 
 $(multi_target_tags:%=mt-%/insn-modes-data.o): \
   mt-%/insn-modes-data.o: mt-%/insn-modes-data.cc $(CONFIG_H) \
+  tree-check.h all-tree.def gtype-desc.h genrtl.h \
   mt-union/insn-modes.h mt-union/insn-modes-inline.h
 	$(COMPILER) -c $(ALL_COMPILERFLAGS) -I mt-union $(ALL_CPPFLAGS) \
 	  -o $@ $<
