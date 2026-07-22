@@ -45,6 +45,7 @@ impl Phase for MultiTargetBuild {
             preds_units_commit(),
             backend_descriptor_commit(),
             registry_table_commit(),
+            maxima_commit(),
         ])
     }
 }
@@ -2538,6 +2539,89 @@ fn registry_table_commit() -> CommitPlan {
             "there should be exactly one space between function name and \
              parenthesis",
         ],
+    }
+}
+
+/// Commit 16: mt-maxima.h — the superset maxima that will size the
+/// structures every backend shares (recog_data, target_recog,
+/// HARD_REG_SET) once the core header swap consumes them. Several of
+/// the source macros are expressions over target enumerations
+/// (x86's FIRST_PSEUDO_REGISTER is an enumerator, aarch64's an
+/// arithmetic expression), so a textual scrape cannot read them; the
+/// new genmt-maxima program compiles once per enabled target inside
+/// the target's header context and prints the values, and an awk
+/// merge takes the maxima. Generation-only: nothing consumes
+/// mt-maxima.h yet.
+fn maxima_commit() -> CommitPlan {
+    let new_probe = Edit::NewFile {
+        path: "gcc/genmt-maxima.cc".into(),
+        contents: include_str!("../../templates/gcc/genmt-maxima.cc")
+            .to_string(),
+    };
+
+    let add_maxima_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c16-makefile-maxima",
+            concat!(
+                ".PHONY: mt-check-symbols\n",
+                "mt-check-symbols:\n",
+                "\t@echo \"mt-check-symbols: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-maxima.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![new_probe, add_maxima_rules],
+        log: vec![
+            LogEntry::new("gcc/genmt-maxima.cc", None, "New file."),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-maxima"),
+                "New target; compile genmt-maxima per enabled target and \
+                 merge the outputs into mt-maxima.h.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/16-maxima".into(),
+        title: "Compute the multi-target superset maxima".into(),
+        body: vec![
+            "mt-maxima.h carries the maxima of the compile-time values \
+             that size structures shared by every backend: \
+             NUM_INSN_CODES and the insn-config bounds for recog_data \
+             and target_recog, and FIRST_PSEUDO_REGISTER for \
+             MAX_HARD_REGISTERS. Several of the source macros are \
+             expressions over target enumerations — x86's \
+             FIRST_PSEUDO_REGISTER is an enumerator, aarch64's an \
+             arithmetic expression — so no textual scrape can read \
+             them; the new genmt-maxima program compiles once per \
+             enabled target inside the target's header context, \
+             exactly as the target's own code reads them, and prints \
+             the values. The merge takes the maximum of each and \
+             writes mt-maxima.h, with each target's own values \
+             recorded in comments for the reader. Targets without \
+             peephole2 patterns or duplicate operands report the \
+             neutral values genconfig would otherwise leave undefined. \
+             Nothing consumes the header yet: the core header swap \
+             that sizes recog_data and HARD_REG_SET from it is a \
+             separate step, and in the degenerate self-mode \
+             configuration every maximum equals the primary target's \
+             own value by construction."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
 
