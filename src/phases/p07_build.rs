@@ -48,6 +48,7 @@ impl Phase for MultiTargetBuild {
             maxima_commit(),
             options_pad_commit(),
             options_units_commit(),
+            gt_headers_commit(),
         ])
     }
 }
@@ -3301,5 +3302,315 @@ fn options_units_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 19: per-target GTY machinery. gengtype gains --mt-prefix
+/// for plugin mode, renaming every marker procedure the plugin output
+/// defines; the Makefile runs it once per enabled target's
+/// GTY-carrying source against the primary's completed gtype.state,
+/// writing mt-<tag>/gt-*.h under exactly the names the port sources
+/// include. Root tables embed the output path, so they are per-target
+/// without renames; nothing registers them until runtime activation.
+fn gt_headers_commit() -> CommitPlan {
+    let gengtype_variable = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-plugin-vars",
+            concat!(
+                "/* The generated plugin output file and name.  */\n",
+                "static outf_p plugin_output;\n",
+                "static char *plugin_output_filename;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The generated plugin output file and name.  */\n",
+                "static outf_p plugin_output;\n",
+                "static char *plugin_output_filename;\n",
+                "\n",
+                "/* The multi-target prefix renaming the marker \
+                 procedures the plugin\n",
+                "   output defines; see --mt-prefix.  */\n",
+                "static const char *mt_prefix_string;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_function = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-pch-wtd",
+            concat!(
+                "static const struct write_types_data pch_wtd = {\n",
+                "  \"pch_n\", \"pch_p\", \"gt_pch_note_object\", \
+                 \"gt_pch_note_object\",\n",
+                "  \"gt_pch_note_reorder\",\n",
+                "  \"PCH type-walking procedures.  \",\n",
+                "  WTK_PCH\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-gengtype-mt-prefix.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_long_option = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-long-options",
+            "  {\"plugin\", required_argument, NULL, 'P'},\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  {\"plugin\", required_argument, NULL, 'P'},\n",
+                "  {\"mt-prefix\", required_argument, NULL, 'm'},\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_getopt = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-getopt",
+            "  while ((opt = getopt_long (argc, argv, \
+             \"hVvdP:S:B:I:w:r:D\",\n",
+        ),
+        operation: Operation::Replace(
+            "  while ((opt = getopt_long (argc, argv, \
+             \"hVvdP:S:B:I:w:r:Dm:\",\n"
+                .to_string(),
+        ),
+    };
+
+    let gengtype_case = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-case",
+            concat!(
+                "\tcase 'P':\t\t/* --plugin */\n",
+                "\t  if (optarg)\n",
+                "\t    plugin_output_filename = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing plugin output file name\");\n",
+                "\t  break;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tcase 'P':\t\t/* --plugin */\n",
+                "\t  if (optarg)\n",
+                "\t    plugin_output_filename = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing plugin output file name\");\n",
+                "\t  break;\n",
+                "\tcase 'm':\t\t/* --mt-prefix */\n",
+                "\t  if (optarg)\n",
+                "\t    mt_prefix_string = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing multi-target prefix\");\n",
+                "\t  break;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_usage = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-usage",
+            concat!(
+                "  printf (\"\\t -P | --plugin <output-file> \
+                 <plugin-src> ... \"\n",
+                "\t  \" \\t# Generate for plugin.\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"\\t -P | --plugin <output-file> \
+                 <plugin-src> ... \"\n",
+                "\t  \" \\t# Generate for plugin.\\n\");\n",
+                "  printf (\"\\t -m | --mt-prefix <prefix> \"\n",
+                "\t  \" \\t# Rename the plugin output's markers for \
+                 one target.\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_validate = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-validate",
+            concat!(
+                "  if (plugin_output_filename)\n",
+                "    {\n",
+                "      /* In plugin mode we require some input \
+                 files.  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  if (mt_prefix_string && !plugin_output_filename)\n",
+                "    fatal (\"--mt-prefix only applies to plugin \
+                 mode\");\n",
+                "  if (plugin_output_filename)\n",
+                "    {\n",
+                "      /* In plugin mode we require some input \
+                 files.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_call = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-call",
+            concat!(
+                "  write_types (output_header, structures, \
+                 &ggc_wtd);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  if (plugin_output && mt_prefix_string)\n",
+                "    write_mt_prefix_defines (plugin_output, \
+                 structures);\n",
+                "  write_types (output_header, structures, \
+                 &ggc_wtd);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_gt_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c19-makefile-gt-headers",
+            concat!(
+                ".PHONY: mt-check-options-units\n",
+                "mt-check-options-units:\n",
+                "\t@echo \"mt-check-options-units: not a multi-target \
+                 build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-gt-headers.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            gengtype_variable,
+            gengtype_function,
+            gengtype_long_option,
+            gengtype_getopt,
+            gengtype_case,
+            gengtype_usage,
+            gengtype_validate,
+            gengtype_call,
+            add_gt_rules,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-gt-headers"),
+                "New target; run gengtype in plugin mode once per \
+                 enabled target's GTY-carrying source.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("mt_prefix_string"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("write_mt_prefix_defines"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("gengtype_long_options"),
+                "Add --mt-prefix.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("print_usage"),
+                "Document it.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("parse_program_options"),
+                "Accept it in plugin mode only.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("main"),
+                "Emit the renames ahead of the type walkers.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/19-gt-headers".into(),
+        title: "Generate each multi-target backend's GTY machinery"
+            .into(),
+        body: vec![
+            "Every port's main translation unit ends by including its \
+             gt- header, so compiling the ports' code per enabled \
+             target needs per-target GTY machinery first. gengtype \
+             already has the right producer: plugin mode, run against \
+             the primary's completed gtype.state, parses the given \
+             sources in the full knowledge of the core types and emits \
+             marker procedures and root tables for exactly what they \
+             declare — and a type the sources define afresh overrides \
+             the state's, so a secondary target's machine_function \
+             walker walks the secondary's own layout even though the \
+             primary's is on record. Each enabled target runs it once \
+             for the port's main unit, which owns the types the \
+             port's headers define, and once per further GTY-carrying \
+             source, which owns its own file-static roots; every run \
+             also reads the port's GTY-carrying headers, since the \
+             sources use types those declare."
+                .to_string(),
+            "Two targets routinely define markers under one name — \
+             every port calls its per-function state \
+             machine_function — and one port's headers can hand the \
+             same marker to two of its runs. The new --mt-prefix \
+             option renames every marker procedure a plugin output \
+             defines, by construction of the same define-prologue \
+             shape as the generator programs' --mt-prefix machinery; \
+             markers the read-in state owns keep their names, so the \
+             outputs still reach the shared marking routines. The \
+             root tables already embed the output path in their \
+             names, so writing mt-<tag>/gt-<stem>.h — in place, \
+             exactly as the primary gengtype run writes its own gt- \
+             headers, under the names the port sources include — \
+             keeps them per-target without renames."
+                .to_string(),
+            "Plugin mode emits no PCH walkers, which fits: \
+             precompiled headers remain a primary-target facility, \
+             and the activation commit fences them for secondary \
+             targets. Nothing consumes the outputs or registers the \
+             root tables yet; the port translation units compile \
+             against them next, and runtime activation registers each \
+             target's roots through the existing plugin root path."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec!["dot, space, space, end of comment".into()],
     }
 }
