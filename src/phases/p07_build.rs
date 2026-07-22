@@ -46,6 +46,7 @@ impl Phase for MultiTargetBuild {
             backend_descriptor_commit(),
             registry_table_commit(),
             maxima_commit(),
+            options_pad_commit(),
         ])
     }
 }
@@ -2726,6 +2727,291 @@ fn capture_config_commit(config: &Config) -> CommitPlan {
              configure's late uniform appends (defaults.h, tm-preds.h), \
              which the consumers replicate identically for every \
              target. Single-target builds write nothing."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 17: the option-state padding. Common code allocates the
+/// gcc_options, cl_optimization and cl_target_option objects that each
+/// target's units read through their own options.h layout, so every
+/// enabled target pads the three structures out to the largest layout.
+/// The genmt-optsize probe measures the unpadded structures per target
+/// (MT_OPT_SIZE_PROBE keeps the pads out of the measurement, making
+/// the values a fixed point); opth-gen.awk emits the pad members and
+/// size asserts only when the option list carries the target block
+/// marker, keeping single-target output byte-identical.
+fn options_pad_commit() -> CommitPlan {
+    let new_probe = Edit::NewFile {
+        path: "gcc/genmt-optsize.cc".into(),
+        contents: include_str!("../../templates/gcc/genmt-optsize.cc")
+            .to_string(),
+    };
+
+    let opth_include = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p07c17-opth-header-includes",
+            concat!(
+                "if (n_extra_h_includes > 0) {\n",
+                "\tfor (i = 0; i < n_extra_h_includes; i++) {\n",
+                "\t\tprint \"#include \" quote extra_h_includes[i] \
+                 quote\n",
+                "\t}\n",
+                "\tprint \"\"\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-opth-pad-include.awk"
+            )
+            .to_string(),
+        ),
+    };
+
+    let opth_gcc_options = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p07c17-opth-gcc-options-close",
+            concat!(
+                "print \"#ifndef GENERATOR_FILE\"\n",
+                "print \"};\"\n",
+                "print \"extern struct gcc_options global_options;\"\n",
+                "print \"extern const struct gcc_options \
+                 global_options_init;\"\n",
+                "print \"extern struct gcc_options \
+                 global_options_set;\"\n",
+                "print \"#define target_flags_explicit \
+                 global_options_set.x_target_flags\"\n",
+                "print \"#endif\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/p07-opth-gcc-options-pad.awk"
+            )
+            .to_string(),
+        ),
+    };
+
+    let opth_cl_optimization = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p07c17-opth-cl-optimization-close",
+            concat!(
+                "print \"  /* \" n_opt_explicit \" members */\";\n",
+                "print \"  unsigned HOST_WIDE_INT explicit_mask[\" \
+                 int ((n_opt_explicit + 63) / 64) \"];\";\n",
+                "\n",
+                "print \"};\";\n",
+                "print \"\";\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p07-opth-cl-optimization-pad.awk"
+            )
+            .to_string(),
+        ),
+    };
+
+    let opth_cl_target_option = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p07c17-opth-cl-target-option-close",
+            concat!(
+                "for (i = 0; i < n_target_explicit_mask; i++) {\n",
+                "\tprint \"  \" var_target_explicit_mask[i] \";\";\n",
+                "}\n",
+                "\n",
+                "print \"};\";\n",
+                "print \"\";\n",
+                "print \"\";\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p07-opth-cl-target-option-pad.awk"
+            )
+            .to_string(),
+        ),
+    };
+
+    let context_prerequisites = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c17-context-prerequisites",
+            concat!(
+                "mt_context_prerequisites = mt-%/tm.h mt-%/options.h \\\n",
+                "  mt-%/insn-constants.h mt-%/insn-modes.h \
+                 mt-%/insn-modes-inline.h \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt_context_prerequisites = mt-%/tm.h mt-%/options.h \\\n",
+                "  mt-%/mt-options-pad.h \\\n",
+                "  mt-%/insn-constants.h mt-%/insn-modes.h \
+                 mt-%/insn-modes-inline.h \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let target_code_prerequisites = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c17-target-code-prerequisites",
+            "  mt-%/tm-constrs.h\n",
+        ),
+        operation: Operation::Replace(
+            "  mt-%/tm-constrs.h mt-%/mt-options-pad.h\n".to_string(),
+        ),
+    };
+
+    let add_optsize_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c17-makefile-optsize",
+            concat!(
+                ".PHONY: mt-check-maxima\n",
+                "mt-check-maxima:\n",
+                "\t@echo \"mt-check-maxima: not a multi-target build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-optsize.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_generated_files = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c17-generated-files",
+            concat!(
+                "       jit/jit-target-hooks-def.h case-cfn-macros.h \\\n",
+                "       cfn-operators.pd omp-device-properties.h\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            concat!(
+                "\n",
+                "ifneq ($(multi_target_tags),)\n",
+                "# Host code includes the primary target's options.h, \
+                 which in a\n",
+                "# multi-target build reads the option-state padding \
+                 header.\n",
+                "generated_files += mt-options-pad.h\n",
+                "endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            new_probe,
+            opth_include,
+            opth_gcc_options,
+            opth_cl_optimization,
+            opth_cl_target_option,
+            context_prerequisites,
+            target_code_prerequisites,
+            add_optsize_rules,
+            add_generated_files,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_context_prerequisites"),
+                "Add the per-target option-state padding header.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_target_code_prerequisites"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-optsize"),
+                "New target; compile genmt-optsize once per enabled \
+                 target and generate the per-target mt-options-pad.h \
+                 headers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("generated_files"),
+                "Add mt-options-pad.h in multi-target builds.",
+            ),
+            LogEntry::new("gcc/genmt-optsize.cc", None, "New file."),
+            LogEntry::new(
+                "gcc/opth-gen.awk",
+                None,
+                "When the option list carries a target block, include \
+                 mt-options-pad.h, pad gcc_options, cl_optimization and \
+                 cl_target_option out to the build-wide sizes and \
+                 assert the padded sizes.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/17-options-pad".into(),
+        title: "Pad the option structures to one multi-target layout \
+                size"
+            .into(),
+        body: vec![
+            "Common code allocates the objects that carry option state \
+             — global_options and its siblings, and the cl_optimization \
+             and cl_target_option blocks behind optimization and \
+             target_option tree nodes — while each target's own units \
+             read and write them through their own options.h layout. \
+             One binary with several backends therefore needs every \
+             target's gcc_options, cl_optimization and cl_target_option \
+             to occupy the same number of bytes. The new genmt-optsize \
+             probe compiles once per enabled target against the \
+             target's own options.h and prints the sizes and alignments \
+             of the three structures; each target's mt-options-pad.h \
+             then records the build-wide maximum of each and the pad, \
+             if any, that the target adds to reach it."
+                .to_string(),
+            "opth-gen.awk emits the padding header include, the pad \
+             members and the size asserts only when the option list \
+             carries a target block, so single-target output stays \
+             byte-identical. The probe compiles with MT_OPT_SIZE_PROBE \
+             defined, which keeps the padding header and the pad \
+             members out of its own measurement and makes the recorded \
+             sizes a fixed point; it undefines GENERATOR_FILE around \
+             options.h because generator programs otherwise see extern \
+             declarations in place of the gcc_options structure. The \
+             pad is a plain char array, so a target whose structure \
+             alignment is smaller than the largest target's — m68k's \
+             cl_target_option aligns to int — lands on the shared size \
+             exactly only when that size is a multiple of its own \
+             alignment; the merge refuses values that break this, and \
+             the emitted STATIC_ASSERTs verify the padded sizes in \
+             every inclusion context. The probe runs on the build \
+             machine, so the values assume the usual build-equals-host \
+             configuration, like the other generator programs compiled \
+             against target headers."
+                .to_string(),
+            "The padding equalizes only the sizes: the members of a \
+             saved optimization or target block keep their per-target \
+             offsets, which stays correct because every access to those \
+             blocks goes through the per-target save, restore, print, \
+             hash and compare routines that a later commit compiles per \
+             target."
                 .to_string(),
         ],
         transforms: vec![transform],
