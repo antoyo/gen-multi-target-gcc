@@ -4,12 +4,14 @@
 # translation unit — which owns the types the port's headers define,
 # machine_function above all — and once for every further
 # GTY-carrying source, which owns its own file-static roots.  Every
-# run reads the port's GTY-carrying headers too, and the per-run
-# --mt-prefix keeps the markers a header hands to two runs, and to
-# two targets, apart.  The root tables carry the output path in
-# their names, so they are per-target already; nothing registers
-# them until runtime activation.  The outputs are written in place,
-# exactly as the primary run writes its own gt- headers.
+# run reads the port's GTY-carrying headers too — but only the main
+# run reads the port's tm.h headers, so a type those define walks in
+# exactly one output — and the per-run --mt-prefix keeps the markers
+# a header hands to two runs, and to two targets, apart.  The root
+# tables carry the output path in their names, so they are
+# per-target already; nothing registers them until runtime
+# activation.  The outputs are written in place, exactly as the
+# primary run writes its own gt- headers.
 ifneq ($(multi_target_tags),)
 
 $(multi_target_tags:%=mt-%/s-gt-headers): mt-%/s-gt-headers: \
@@ -25,16 +27,17 @@ $(multi_target_tags:%=mt-%/s-gt-headers): mt-%/s-gt-headers: \
 	    *) mt_gt_sources="$$mt_gt_sources $$mt_f";; \
 	  esac; \
 	done; \
+	mt_port_headers=; \
 	for mt_f in $$mt_tm_include_list; do \
 	  case $$mt_f in \
 	    config/*) \
-	      mt_gt_headers="$$mt_gt_headers $(srcdir)/$$mt_f";; \
+	      mt_port_headers="$$mt_port_headers $(srcdir)/$$mt_f";; \
 	  esac; \
 	done; \
 	mt_base=`basename $$mt_out_file .cc`; \
 	$(RUN_GEN) build/gengtype$(build_exeext) -r gtype.state \
 	  --mt-prefix=mt_$*_`echo $$mt_base | tr - _`_ \
-	  -P mt-$*/gt-$$mt_base.h $$mt_gt_headers \
+	  -P mt-$*/gt-$$mt_base.h $$mt_port_headers $$mt_gt_headers \
 	  $(srcdir)/config/$$mt_out_file || exit 1; \
 	for mt_f in $$mt_gt_sources; do \
 	  mt_base=`basename $$mt_f .cc`; \

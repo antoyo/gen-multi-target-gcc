@@ -1,0 +1,51 @@
+
+# Each secondary target's port code: the out_file and the extra_objs
+# compile into the target's blob against the target's own headers,
+# with targetm renamed by the target's tm.h.  The primary target's
+# port stays the host's own objects — its blob shares them, and core
+# code keeps reaching its targetm directly until runtime activation
+# installs vectors.  A port source resolves by its object's name
+# under config/, where ports keep every such source; the port's
+# fragment header products, declared through
+# multi_target_port_products in config.gcc, build through the same
+# isolated sub-make as the build headers.
+ifneq ($(multi_target_tags),)
+
+$(multi_target_tags:%=mt-%/stamp-port-products): \
+  mt-%/stamp-port-products: mt-%/fragments.mk
+	. ./mt-config-$*.sh; \
+	if test -n "$$mt_multi_target_port_products"; then \
+	  cd mt-$* && $(MAKE) -f fragments.mk \
+	    $$mt_multi_target_port_products; \
+	else :; fi
+	$(STAMP) $@
+
+ifneq ($(mt_port_objects),)
+
+$(mt_port_objects): mt-%.o: $(CONFIG_H) tree-check.h all-tree.def \
+  gtype-desc.h genrtl.h $(mt_target_code_headers_all) \
+  $(multi_target_tags:%=mt-%/s-gt-headers) \
+  $(multi_target_tags:%=mt-%/stamp-port-products) \
+  $(multi_target_tags:%=mt-%/insn-target-def.h)
+	mt_source=`find $(srcdir)/config -name $(notdir $*).cc -type f`; \
+	test "`echo $$mt_source | wc -w`" = 1 \
+	  || { echo "mt-port: want one source for $(notdir $*).cc," \
+	       "got: $$mt_source"; exit 1; }; \
+	$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+	  -I mt-$(patsubst %/,%,$(dir $*)) $(ALL_CPPFLAGS) -o $@ \
+	  $$mt_source
+
+endif
+
+.PHONY: mt-check-port-units
+mt-check-port-units: $(mt_port_objects)
+	@echo "mt-check-port-units: $(words $(mt_port_objects))" \
+	  "port objects"
+
+else
+
+.PHONY: mt-check-port-units
+mt-check-port-units:
+	@echo "mt-check-port-units: not a multi-target build"
+
+endif

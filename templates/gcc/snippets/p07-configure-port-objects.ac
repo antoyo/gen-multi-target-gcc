@@ -1,0 +1,24 @@
+  multi_target_tags=`echo $multi_target_tags`
+fi
+AC_SUBST(multi_target_tags)
+
+# The secondary targets' port objects, named for the build rules: the
+# primary target's port compiles into the host objects exactly as
+# today and its blob shares them, so only the secondary targets add
+# per-target copies of their port's code.
+multi_target_port_objects=
+mt_first_tag=
+for mt_tag in $multi_target_tags; do
+  if test -z "$mt_first_tag"; then
+    mt_first_tag=$mt_tag
+    continue
+  fi
+  mt_objects=`(. ./mt-config-$mt_tag.sh; \
+	       echo \`basename $mt_out_file .cc\`.o $mt_extra_objs)`
+  for mt_object in $mt_objects; do
+    mt_port_object=mt-$mt_tag/$mt_object
+    multi_target_port_objects="$multi_target_port_objects $mt_port_object"
+  done
+done
+multi_target_port_objects=`echo $multi_target_port_objects`
+AC_SUBST(multi_target_port_objects)

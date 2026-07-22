@@ -49,6 +49,7 @@ impl Phase for MultiTargetBuild {
             options_pad_commit(),
             options_units_commit(),
             gt_headers_commit(),
+            port_units_commit(config),
         ])
     }
 }
@@ -3360,6 +3361,56 @@ fn gt_headers_commit() -> CommitPlan {
         ),
     };
 
+    let gengtype_synthesized = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-synthesized",
+            concat!(
+                "static outf_p\n",
+                "get_output_file_for_structure (const_type_p s)\n",
+                "{\n",
+                "  const input_file *fn;\n",
+                "\n",
+                "  gcc_assert (union_or_struct_p (s));\n",
+                "  fn = s->u.s.line.file;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static outf_p\n",
+                "get_output_file_for_structure (const_type_p s)\n",
+                "{\n",
+                "  const input_file *fn;\n",
+                "\n",
+                "  gcc_assert (union_or_struct_p (s));\n",
+                "  fn = s->u.s.line.file;\n",
+                "\n",
+                "  /* In plugin mode, a type synthesized while parsing the\n",
+                "     plugin files — say a template instantiation a\n",
+                "     redefined type uses — belongs to the plugin output;\n",
+                "     the state's own nameless types keep their usual\n",
+                "     home.  */\n",
+                "  if (plugin_output && fn == NULL && s->state_number < 0)\n",
+                "    return plugin_output;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_marking = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p07c19-gengtype-marking",
+            "  set_gc_used (variables);\n",
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-gengtype-mt-marking.cc"
+            )
+            .to_string(),
+        ),
+    };
+
     let gengtype_long_option = Edit::Anchored {
         file: "gcc/gengtype.cc".into(),
         anchor: Anchor::once(
@@ -3515,6 +3566,8 @@ fn gt_headers_commit() -> CommitPlan {
         edits: vec![
             gengtype_variable,
             gengtype_function,
+            gengtype_synthesized,
+            gengtype_marking,
             gengtype_long_option,
             gengtype_getopt,
             gengtype_case,
@@ -3542,6 +3595,12 @@ fn gt_headers_commit() -> CommitPlan {
             ),
             LogEntry::new(
                 "gcc/gengtype.cc",
+                Some("get_output_file_for_structure"),
+                "In plugin mode, give the plugin output the types \
+                 synthesized while parsing the plugin files.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
                 Some("gengtype_long_options"),
                 "Add --mt-prefix.",
             ),
@@ -3558,7 +3617,8 @@ fn gt_headers_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/gengtype.cc",
                 Some("main"),
-                "Emit the renames ahead of the type walkers.",
+                "Re-walk the marked types the plugin output owns; \
+                 emit the renames ahead of the type walkers.",
             ),
         ],
     };
@@ -3600,6 +3660,20 @@ fn gt_headers_commit() -> CommitPlan {
              headers, under the names the port sources include — \
              keeps them per-target without renames."
                 .to_string(),
+            "Two plugin-mode gaps surface once a plugin file \
+             redefines a state-held type, which never happens for the \
+             mode's original audience. The state records every type's \
+             mark, and the marking walk stops at an already-marked \
+             type, so the field types only the redefinition uses — \
+             aarch64's machine_function holds vectors no x86_64 type \
+             touches — were never marked; gengtype now re-walks the \
+             marked types the plugin output owns. And a type \
+             synthesized during the plugin parse, such as a vector \
+             instantiation, carries no source location, which routed \
+             its marker to the never-written base files; those types \
+             now belong to the plugin output, recognizable by their \
+             creation this run against the state's nameless types."
+                .to_string(),
             "Plugin mode emits no PCH walkers, which fits: \
              precompiled headers remain a primary-target facility, \
              and the activation commit fences them for secondary \
@@ -3612,5 +3686,398 @@ fn gt_headers_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec!["dot, space, space, end of comment".into()],
+    }
+}
+
+/// Commit 20: the secondary targets' port code. Each secondary
+/// target's out_file and extra_objs compile into mt-<tag>/ against
+/// the target's own headers, with targetm renamed through a tm.h
+/// define (mkconfig.sh's native mechanism), and link into BACKEND.
+/// The primary's port stays the host's objects — its blob shares
+/// them — so self-mode is unchanged and core code keeps reaching the
+/// primary's targetm directly until runtime activation. configure
+/// substitutes the secondary port object list; config.gcc grows a
+/// multi_target_port_products knob for fragment header products
+/// (i386-builtin-types.inc, aarch64-builtin-iterators.h).
+fn port_units_commit(config: &Config) -> CommitPlan {
+    let configure_port_objects = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c20-configure-port-objects",
+            concat!(
+                "  multi_target_tags=`echo $multi_target_tags`\n",
+                "fi\n",
+                "AC_SUBST(multi_target_tags)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p07-configure-port-objects.ac"
+            )
+            .to_string(),
+        ),
+    };
+
+    let configure_capture_variable = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c20-configure-capture-list",
+            concat!(
+                "  extra_gcc_objs c_target_objs cxx_target_objs \
+                 d_target_objs \\\n",
+                "  target_gtfiles target_cpu_default tmake_file\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  extra_gcc_objs c_target_objs cxx_target_objs \
+                 d_target_objs \\\n",
+                "  target_gtfiles target_cpu_default tmake_file \\\n",
+                "  multi_target_port_products\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let config_gcc_doc = Edit::Anchored {
+        file: "gcc/config.gcc".into(),
+        anchor: Anchor::once(
+            "p07c20-config-gcc-doc",
+            concat!(
+                "#  multi_target_ready\tSet to yes if the port can be \
+                 included as a\n",
+                "#\t\t\tsecondary target of a multi-target compiler.\n",
+                "#\t\t\tDefaults to no.\n",
+                "#\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#  multi_target_ready\tSet to yes if the port can be \
+                 included as a\n",
+                "#\t\t\tsecondary target of a multi-target compiler.\n",
+                "#\t\t\tDefaults to no.\n",
+                "#\n",
+                "#  multi_target_port_products\n",
+                "#\t\t\tHeader-like files the port's makefile \
+                 fragments\n",
+                "#\t\t\tgenerate and its own sources include; a\n",
+                "#\t\t\tmulti-target build makes them per target \
+                 before\n",
+                "#\t\t\tcompiling the port.\n",
+                "#\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let config_gcc_default = Edit::Anchored {
+        file: "gcc/config.gcc".into(),
+        anchor: Anchor::once(
+            "p07c20-config-gcc-default",
+            concat!("target_gtfiles=\n", "multi_target_ready=no\n"),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "target_gtfiles=\n",
+                "multi_target_ready=no\n",
+                "multi_target_port_products=\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let config_gcc_aarch64 = Edit::Anchored {
+        file: "gcc/config.gcc".into(),
+        anchor: Anchor::once(
+            "p07c20-config-gcc-aarch64",
+            concat!(
+                "aarch64*-*-*)\n",
+                "\tcpu_type=aarch64\n",
+                "\tmulti_target_ready=yes\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "aarch64*-*-*)\n",
+                "\tcpu_type=aarch64\n",
+                "\tmulti_target_ready=yes\n",
+                "\tmulti_target_port_products=aarch64-builtin-\
+                 iterators.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let config_gcc_i386 = Edit::Anchored {
+        file: "gcc/config.gcc".into(),
+        anchor: Anchor::once(
+            "p07c20-config-gcc-i386",
+            concat!(
+                "i[34567]86-*-* | x86_64-*-*)\n",
+                "\tcpu_type=i386\n",
+                "\tmulti_target_ready=yes\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "i[34567]86-*-* | x86_64-*-*)\n",
+                "\tcpu_type=i386\n",
+                "\tmulti_target_ready=yes\n",
+                "\tmulti_target_port_products=i386-builtin-types.inc\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_header_rename = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-tm-header-rename",
+            concat!(
+                "\t. ./mt-config-$*.sh; \\\n",
+                "\tmt_mkconfig=`cd $(srcdir); ",
+                "${PWD_COMMAND}`/mkconfig.sh; \\\n",
+                "\tcd mt-$* && \\\n",
+                "\tTARGET_CPU_DEFAULT=\"$$mt_target_cpu_default_final\"",
+                " \\\n",
+                "\tHEADERS=\"$$mt_tm_include_list\" \\\n",
+                "\tDEFINES=\"$$mt_tm_defines_final ",
+                "$(mt_tm_extra_defines)\" \\\n",
+                "\t$(SHELL) $$mt_mkconfig tm.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t. ./mt-config-$*.sh; \\\n",
+                "\tmt_mkconfig=`cd $(srcdir); ",
+                "${PWD_COMMAND}`/mkconfig.sh; \\\n",
+                "\tmt_rename_defines=; \\\n",
+                "\tif test \"$*\" != \"$(firstword ",
+                "$(multi_target_tags))\"; then \\\n",
+                "\t  for mt_name in targetm linux_libc_has_function \\\n",
+                "\t    linux_libm_function_max_error \\\n",
+                "\t    linux_fortify_source_default_level; do \\\n",
+                "\t    mt_rename_defines=\"$$mt_rename_defines \\\n",
+                "\t      $$mt_name=mt_$*_$$mt_name\"; \\\n",
+                "\t  done; \\\n",
+                "\tfi; \\\n",
+                "\tcd mt-$* && \\\n",
+                "\tTARGET_CPU_DEFAULT=\"$$mt_target_cpu_default_final\"",
+                " \\\n",
+                "\tHEADERS=\"$$mt_tm_include_list\" \\\n",
+                "\tDEFINES=\"$$mt_tm_defines_final ",
+                "$(mt_tm_extra_defines) \\\n",
+                "\t  $$mt_rename_defines\" \\\n",
+                "\t$(SHELL) $$mt_mkconfig tm.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_header_comment = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-tm-header-comment",
+            concat!(
+                "# as in the build's own tm.h.  The primary target's \
+                 tm.h is\n",
+                "# byte-identical to the build's tm.h by \
+                 construction.\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# as in the build's own tm.h.  The primary target's \
+                 tm.h is\n",
+                "# byte-identical to the build's tm.h by construction; \
+                 a secondary\n",
+                "# target's tm.h also renames targetm — and the \
+                 exports of the\n",
+                "# shared gnu-user/linux code several ports compile — \
+                 to the\n",
+                "# target's own, because the secondary's port compiles \
+                 once into\n",
+                "# its blob while the primary's port remains the \
+                 host's own\n",
+                "# objects.\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let fragments_stamp = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-fragments-stamp",
+            "\t  echo \"AWK = $(AWK)\"; \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  echo \"AWK = $(AWK)\"; \\\n",
+                "\t  echo \"STAMP = $(STAMP)\"; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let extend_backend_objects = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-backend-objects",
+            concat!(
+                "\tmt-$(mt_tag)/target-backend-def.o)\n",
+                "BACKEND += $(mt_backend_objects)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tmt-$(mt_tag)/target-backend-def.o) \\\n",
+                "\t$(mt_port_objects)\n",
+                "mt_port_objects = @multi_target_port_objects@\n",
+                "BACKEND += $(mt_backend_objects)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_port_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c20-makefile-port-units",
+            concat!(
+                ".PHONY: mt-check-gt-headers\n",
+                "mt-check-gt-headers:\n",
+                "\t@echo \"mt-check-gt-headers: not a multi-target \
+                 build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p07-makefile-port-units.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let transform = Transform {
+        edits: vec![
+            configure_port_objects,
+            configure_capture_variable,
+            config_gcc_doc,
+            config_gcc_default,
+            config_gcc_aarch64,
+            config_gcc_i386,
+            tm_header_rename,
+            tm_header_comment,
+            fragments_stamp,
+            extend_backend_objects,
+            add_port_rules,
+            regenerate_configure,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-port-units"),
+                "New target; compile each secondary target's out_file \
+                 and extra_objs into the target's blob.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_backend_objects"),
+                "Link them.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Rename targetm and the shared gnu-user exports in a \
+                 secondary target's tm.h.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/fragments.mk"),
+                "Provide STAMP to the fragment sub-make.",
+            ),
+            LogEntry::new(
+                "gcc/config.gcc",
+                Some("multi_target_port_products"),
+                "New variable; document it and set it for the aarch64 \
+                 and i386 ports.",
+            ),
+            LogEntry::new(
+                "gcc/configure.ac",
+                Some("multi_target_port_objects"),
+                "Substitute the secondary targets' port objects; \
+                 capture multi_target_port_products.",
+            ),
+            LogEntry::new("gcc/configure", None, "Regenerate."),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/20-port-units".into(),
+        title: "Compile the secondary targets' ports into their blobs"
+            .into(),
+        body: vec![
+            "Each secondary target's port code — the out_file and the \
+             extra_objs config.gcc names — now compiles into the \
+             target's blob against the target's own headers and links \
+             into the compiler. The primary target's port stays the \
+             host's own objects, exactly as today: its blob shares \
+             them, core code keeps reaching its targetm directly, and \
+             the degenerate self-mode configuration therefore builds \
+             no per-target port copies at all. A secondary target's \
+             tm.h renames targetm to the target's own through a \
+             mkconfig.sh define, so the port's unchanged definition, \
+             every reference from the target's generated units and \
+             the dummies gencondmd fabricates all follow the rename \
+             by construction. The exports of config/linux.cc rename \
+             the same way: several ports compile the shared gnu-user \
+             code, each copy reads option variables at the target's \
+             own offsets, and the audit showed the copies colliding \
+             across blobs. The ports' other exports carry their port \
+             prefixes, and the extended collision audit now covers \
+             them all."
+                .to_string(),
+            "A port source resolves by its object's name under \
+             config/, where ports keep every such source — the \
+             resolver insists on exactly one match — and compiles \
+             with the same flags the port's makefile fragments use, \
+             which for every multi-target-ready port are the stock \
+             COMPILE flags. The header-like files those fragments \
+             generate for the port's own sources, i386's \
+             builtin-types table and aarch64's builtin iterators, \
+             cannot be derived from the captured configuration, so \
+             multi-target-ready ports declare them in a new \
+             config.gcc variable, multi_target_port_products, and \
+             each target builds its own copies through the isolated \
+             fragment sub-make that already produces the build \
+             headers. The per-target GTY headers from the previous \
+             commit complete the ports' includes."
+                .to_string(),
+            "The secondary targets' language-specific objects \
+             (c_target_objs and friends) and their common/config \
+             vectors stay host-side for now: nothing reaches a \
+             secondary target's language hooks until activation \
+             installs vectors, and the driver keeps the primary's \
+             common vector. With the ports linked, the three-target \
+             compiler binaries can resolve the port references from \
+             every blob; binding each descriptor's targetm and \
+             cl_ entry points to these objects lands with runtime \
+             activation."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
