@@ -10,6 +10,7 @@ mod p04_md_hooks;
 mod p05_superset;
 mod p06_options;
 mod p07_build;
+mod p08_activate;
 
 use crate::changelog::{self, ChangeLogLocations};
 use crate::config::Config;
@@ -55,6 +56,7 @@ pub fn registry() -> Vec<Box<dyn Phase>> {
         Box::new(p06_options::Options),
         Box::new(p05_superset::Superset),
         Box::new(p07_build::MultiTargetBuild),
+        Box::new(p08_activate::Activation),
     ]
 }
 
