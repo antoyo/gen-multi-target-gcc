@@ -51,6 +51,10 @@ impl Phase for MultiTargetBuild {
             gt_headers_commit(),
             port_units_commit(config),
             poly_coeffs_commit(),
+            common_units_commit(config),
+            hard_registers_commit(),
+            pass_by_reference_commit(),
+            double_const_commit(),
         ])
     }
 }
@@ -2967,7 +2971,8 @@ fn options_pad_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/Makefile.in",
                 Some("mt_target_code_prerequisites"),
-                "Likewise.",
+                "Add mt-maxima.h and the host tm.h closure, whose \
+                 shared source headers the target units also read.",
             ),
             LogEntry::new(
                 "gcc/Makefile.in",
@@ -3903,7 +3908,8 @@ fn port_units_commit(config: &Config) -> CommitPlan {
                 "\tmt_rename_defines=; \\\n",
                 "\tif test \"$*\" != \"$(firstword ",
                 "$(multi_target_tags))\"; then \\\n",
-                "\t  for mt_name in targetm linux_libc_has_function \\\n",
+                "\t  for mt_name in targetm ms_va_list_type_node \\\n",
+                "\t    linux_libc_has_function \\\n",
                 "\t    linux_libm_function_max_error \\\n",
                 "\t    linux_fortify_source_default_level; do \\\n",
                 "\t    mt_rename_defines=\"$$mt_rename_defines \\\n",
@@ -4054,8 +4060,9 @@ fn port_units_commit(config: &Config) -> CommitPlan {
             LogEntry::new(
                 "gcc/Makefile.in",
                 Some("mt-%/cs-tm.h"),
-                "Rename targetm and the shared gnu-user exports in a \
-                 secondary target's tm.h.",
+                "Rename targetm, ms_va_list_type_node and the \
+                 shared gnu-user exports in a secondary target's \
+                 tm.h.",
             ),
             LogEntry::new(
                 "gcc/Makefile.in",
@@ -4105,7 +4112,10 @@ fn port_units_commit(config: &Config) -> CommitPlan {
              the same way: several ports compile the shared gnu-user \
              code, each copy reads option variables at the target's \
              own offsets, and the audit showed the copies colliding \
-             across blobs. The ports' other exports carry their port \
+             across blobs. ms_va_list_type_node renames too: more \
+             than one port implements the MS ABI variable-argument \
+             list, and nothing outside the ports' own code names it. \
+             The ports' other exports carry their port \
              prefixes, and the extended collision audit now covers \
              them all. Two consequences of ports entering the link \
              surface here: the targets' objects move ahead of \
@@ -4673,5 +4683,805 @@ fn poly_coeffs_commit() -> CommitPlan {
             "there should be no space before a left square bracket"
                 .into(),
         ],
+    }
+}
+
+/// Commit 22: the secondary targets' common/config objects. Each
+/// secondary target's <cpu>-common.o joins the port object list —
+/// aarch64's port calls its option-parsing helpers, so the blob must
+/// carry them — compiled by the same rule with the source resolver
+/// extended to common/config/. Every port's common file defines
+/// targetm_common, so it joins the tm.h rename list next to targetm.
+fn common_units_commit(config: &Config) -> CommitPlan {
+    let configure_common_object = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p07c22-configure-common-object",
+            concat!(
+                "  mt_objects=`(. ./mt-config-$mt_tag.sh; \\\n",
+                "\t       echo \\`basename $mt_out_file .cc\\`.o \
+                 $mt_extra_objs)`\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_objects=`(. ./mt-config-$mt_tag.sh; \\\n",
+                "\t       echo \\`basename $mt_out_file .cc\\`.o \
+                 $mt_extra_objs; \\\n",
+                "\t       mt_common=$mt_cpu_type-common.cc; \\\n",
+                "\t       test -f \
+                 \"$srcdir/common/config/$mt_cpu_type/$mt_common\" \
+                 \\\n",
+                "\t\t && echo $mt_cpu_type-common.o)`\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let resolver_common_config = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c22-resolver-common-config",
+            "\tmt_source=`find $(srcdir)/config -name $(notdir $*).cc \
+             -type f`; \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tmt_source=`find $(srcdir)/config \
+                 $(srcdir)/common/config \\\n",
+                "\t  -name $(notdir $*).cc -type f`; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_header_common_rename = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c22-tm-header-common-rename",
+            concat!(
+                "\t  for mt_name in targetm ms_va_list_type_node \\\n",
+                "\t    linux_libc_has_function \\\n",
+                "\t    linux_libm_function_max_error \\\n",
+                "\t    linux_fortify_source_default_level; do \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  for mt_name in targetm targetm_common \\\n",
+                "\t    ms_va_list_type_node linux_libc_has_function \\\n",
+                "\t    linux_libm_function_max_error \\\n",
+                "\t    linux_fortify_source_default_level; do \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let transform = Transform {
+        edits: vec![
+            configure_common_object,
+            resolver_common_config,
+            tm_header_common_rename,
+            regenerate_configure,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_port_objects"),
+                "Also resolve port sources under common/config.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Also rename targetm_common.",
+            ),
+            LogEntry::new(
+                "gcc/configure.ac",
+                Some("multi_target_port_objects"),
+                "Add the port's common object.",
+            ),
+            LogEntry::new("gcc/configure", None, "Regenerate."),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/22-common-units".into(),
+        title: "Compile the secondary targets' common objects".into(),
+        body: vec![
+            "A port's code leans on its common/config sibling: \
+             aarch64's backend calls the option-parsing and \
+             feature-string helpers that live in aarch64-common.cc, \
+             so the blob must carry the file. Each secondary target's \
+             <cpu>-common.o now joins the configure-substituted port \
+             object list whenever the source exists, and compiles \
+             through the same rule as the other port objects, with \
+             the source resolver taught to look under common/config \
+             as well. Every port's common file defines the \
+             targetm_common vector under one name, so it renames \
+             through the secondary tm.h exactly like targetm; the \
+             files' other exports already carry their port prefixes. \
+             The primary's common object stays in libcommon-target.a \
+             as today, and the driver keeps using it; binding each \
+             descriptor's common vector lands with runtime \
+             activation."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 23: MAX_HARD_REGISTERS takes its multi-target value. p05
+/// prepared hard-reg-set.h to size HARD_REG_SET and target_hard_regs
+/// from MAX_HARD_REGISTERS with a FIRST_PSEUDO_REGISTER default;
+/// defaults.h now sources it from mt-maxima.h in multi-target host
+/// code, so every unit of the build shares one HARD_REG_SET layout.
+/// Generator programs keep the native value: they are self-contained
+/// and the maxima probe itself compiles in their context.
+fn hard_registers_commit() -> CommitPlan {
+    let defaults_definition = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p07c23-defaults-max-hard-registers",
+            concat!(
+                "#ifndef MAX_HARD_REGISTERS\n",
+                "#define MAX_HARD_REGISTERS FIRST_PSEUDO_REGISTER\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifndef MAX_HARD_REGISTERS\n",
+                "#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)\n",
+                "#include \"mt-maxima.h\"\n",
+                "#define MAX_HARD_REGISTERS MT_MAX_HARD_REGISTERS\n",
+                "#else\n",
+                "#define MAX_HARD_REGISTERS FIRST_PSEUDO_REGISTER\n",
+                "#endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let reginfo_global_regs = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p07c23-reginfo-global-regs",
+            "char global_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "char global_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    };
+
+    let reginfo_global_regs_decl = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p07c23-reginfo-global-regs-decl",
+            "tree global_regs_decl[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "tree global_regs_decl[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    };
+
+    let rtl_global_regs_decl = Edit::Anchored {
+        file: "gcc/rtl.h".into(),
+        anchor: Anchor::once(
+            "p07c23-rtl-global-regs-decl",
+            "extern tree GTY(()) global_regs_decl[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "extern tree GTY(()) global_regs_decl[MAX_HARD_REGISTERS];\n"
+                .to_string(),
+        ),
+    };
+
+    let reginfo_init_copy = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p07c23-reginfo-init-copy",
+            concat!(
+                "  /* Sanity check: make sure the target macros \
+                 FIXED_REGISTERS and\n",
+                "     CALL_USED_REGISTERS had the right number of \
+                 initializers.  */\n",
+                "  gcc_assert (sizeof fixed_regs == sizeof \
+                 initial_fixed_regs);\n",
+                "  gcc_assert (sizeof call_used_regs == sizeof \
+                 initial_call_used_regs);\n",
+                "#ifdef REG_ALLOC_ORDER\n",
+                "  gcc_assert (sizeof reg_alloc_order == sizeof \
+                 initial_reg_alloc_order);\n",
+                "#endif\n",
+                "  gcc_assert (sizeof reg_names == sizeof \
+                 initial_reg_names);\n",
+                "\n",
+                "  memcpy (fixed_regs, initial_fixed_regs, sizeof \
+                 fixed_regs);\n",
+                "  memcpy (call_used_regs, initial_call_used_regs, \
+                 sizeof call_used_regs);\n",
+                "#ifdef REG_ALLOC_ORDER\n",
+                "  memcpy (reg_alloc_order, initial_reg_alloc_order, \
+                 sizeof reg_alloc_order);\n",
+                "#endif\n",
+                "  memcpy (reg_names, initial_reg_names, sizeof \
+                 reg_names);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/p07-reginfo-init-copy.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let reginfo_saved_arrays = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p07c23-reginfo-saved-arrays",
+            concat!(
+                "static char saved_fixed_regs\
+                 [FIRST_PSEUDO_REGISTER];\n",
+                "static char saved_call_used_regs\
+                 [FIRST_PSEUDO_REGISTER];\n",
+                "static const char *saved_reg_names\
+                 [FIRST_PSEUDO_REGISTER];\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static char saved_fixed_regs[MAX_HARD_REGISTERS];\n",
+                "static char saved_call_used_regs\
+                 [MAX_HARD_REGISTERS];\n",
+                "static const char *saved_reg_names\
+                 [MAX_HARD_REGISTERS];\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let generated_files_maxima = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c23-generated-files-maxima",
+            "generated_files += mt-options-pad.h\n",
+        ),
+        operation: Operation::Replace(
+            "generated_files += mt-options-pad.h mt-maxima.h\n"
+                .to_string(),
+        ),
+    };
+
+    let target_code_maxima = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c23-target-code-maxima",
+            "  mt-%/insn-modes.h mt-%/insn-modes-inline.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt-%/insn-modes.h mt-%/insn-modes-inline.h \
+                 mt-maxima.h \\\n",
+                "  $(TM_H)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            defaults_definition,
+            reginfo_global_regs,
+            reginfo_global_regs_decl,
+            reginfo_init_copy,
+            reginfo_saved_arrays,
+            rtl_global_regs_decl,
+            generated_files_maxima,
+            target_code_maxima,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("generated_files"),
+                "Add mt-maxima.h in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_target_code_prerequisites"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                Some("MAX_HARD_REGISTERS"),
+                "Take the multi-target superset from mt-maxima.h in \
+                 host code.",
+            ),
+            LogEntry::new(
+                "gcc/reginfo.cc",
+                Some("global_regs, global_regs_decl"),
+                "Size the definitions like their declarations.",
+            ),
+            LogEntry::new(
+                "gcc/reginfo.cc",
+                Some("init_reg_sets"),
+                "Check the initializers against \
+                 FIRST_PSEUDO_REGISTER and copy their own entries.",
+            ),
+            LogEntry::new(
+                "gcc/reginfo.cc",
+                Some(
+                    "saved_fixed_regs, saved_call_used_regs, \
+                     saved_reg_names",
+                ),
+                "Size like the arrays they shadow.",
+            ),
+            LogEntry::new(
+                "gcc/rtl.h",
+                Some("global_regs_decl"),
+                "Size the declaration from MAX_HARD_REGISTERS.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/23-hard-registers".into(),
+        title: "Size the hard register sets for every enabled target"
+            .into(),
+        body: vec![
+            "HARD_REG_SET's very type follows the register count: a \
+             target with few registers stores the set in one scalar, \
+             and the sets thread through shared entry points — the \
+             m68k blob calls peephole and cost routines whose \
+             signatures carry the primary's set type. \
+             MAX_HARD_REGISTERS, which already sizes HARD_REG_SET and \
+             target_hard_regs with a FIRST_PSEUDO_REGISTER default, \
+             now takes the superset the maxima header records \
+             whenever multi-target host code compiles, so every unit \
+             of the build shares one layout; the entries past the \
+             active target's own count stay zero, and iteration \
+             bounds remain FIRST_PSEUDO_REGISTER. The primary's \
+             layout is unchanged by construction whenever it is the \
+             largest target, and single-target builds never read the \
+             maxima header. The two per-register globals whose \
+             definitions spelled FIRST_PSEUDO_REGISTER now size \
+             themselves like their declarations, which expands to the \
+             same array in a single-target build; and init_reg_sets \
+             checks the FIXED_REGISTERS-family initializers against \
+             FIRST_PSEUDO_REGISTER — the check they always made — and \
+             copies exactly the initializers' entries."
+                .to_string(),
+            "Generator programs keep the native value: each is \
+             self-contained — gencondmd links its own stubs — and the \
+             maxima probe itself compiles in the generator context, \
+             which is what lets it measure the native values the \
+             superset is made of."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "there should be exactly one space between function \
+             name and parenthesis"
+                .into(),
+        ],
+    }
+}
+
+/// Commit 24: apply_pass_by_reference_rules takes the opaque
+/// cumulative_args_t. Core never reads through the CUMULATIVE_ARGS
+/// pointer — it repacks it for the hook — but the raw type in the
+/// signature mangles per port, so a secondary blob's calls could not
+/// reach the shared definition. A standalone cleanup on its own
+/// merits; the four callers adjust, and rs6000's simplifies.
+fn pass_by_reference_commit() -> CommitPlan {
+    let new_header = Edit::NewFile {
+        path: "gcc/cumulative-args.h".into(),
+        contents: include_str!("../../templates/gcc/cumulative-args.h")
+            .to_string(),
+    };
+
+    let target_header_split = Edit::Anchored {
+        file: "gcc/target.h".into(),
+        anchor: Anchor::once(
+            "p07c24-target-h-split",
+            concat!(
+                "#if CHECKING_P\n",
+                "\n",
+                "struct cumulative_args_t { void *magic; void *p; };\n",
+                "\n",
+                "#else /* !CHECKING_P */\n",
+                "\n",
+                "/* When using a GCC build compiler, we could use\n",
+                "   __attribute__((transparent_union)) to get \
+                 cumulative_args_t function\n",
+                "   arguments passed like scalars where the ABI would \
+                 mandate a less\n",
+                "   efficient way of argument passing otherwise.  \
+                 However, that would come\n",
+                "   at the cost of less type-safe !CHECKING_P \
+                 compilation.  */\n",
+                "\n",
+                "union cumulative_args_t { void *p; };\n",
+                "\n",
+                "#endif /* !CHECKING_P */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            "#include \"cumulative-args.h\"\n".to_string(),
+        ),
+    };
+
+    let calls_header_include = Edit::Anchored {
+        file: "gcc/calls.h".into(),
+        anchor: Anchor::once(
+            "p07c24-calls-h-include",
+            concat!("#ifndef GCC_CALLS_H\n", "#define GCC_CALLS_H\n"),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifndef GCC_CALLS_H\n",
+                "#define GCC_CALLS_H\n",
+                "\n",
+                "#include \"cumulative-args.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_target_h = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c24-makefile-target-h",
+            "TARGET_H = $(TM_H) target.h $(TARGET_DEF) insn-modes.h \
+             insn-codes.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "TARGET_H = $(TM_H) target.h cumulative-args.h \
+                 $(TARGET_DEF) \\\n",
+                "\tinsn-modes.h insn-codes.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let calls_header = Edit::Anchored {
+        file: "gcc/calls.h".into(),
+        anchor: Anchor::once(
+            "p07c24-calls-h",
+            concat!(
+                "extern bool apply_pass_by_reference_rules \
+                 (CUMULATIVE_ARGS *,\n",
+                "\t\t\t\t\t   function_arg_info &);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern bool apply_pass_by_reference_rules \
+                 (cumulative_args_t,\n",
+                "\t\t\t\t\t   function_arg_info &);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let calls_definition = Edit::Anchored {
+        file: "gcc/calls.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-calls-cc",
+            concat!(
+                "bool\n",
+                "apply_pass_by_reference_rules (CUMULATIVE_ARGS *ca, \
+                 function_arg_info &arg)\n",
+                "{\n",
+                "  if (pass_by_reference (ca, arg))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "bool\n",
+                "apply_pass_by_reference_rules (cumulative_args_t ca,\n",
+                "\t\t\t       function_arg_info &arg)\n",
+                "{\n",
+                "  if (pass_by_reference (get_cumulative_args (ca), \
+                 arg))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let caller_function = Edit::Anchored {
+        file: "gcc/function.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-function",
+            "  if (apply_pass_by_reference_rules \
+             (&all->args_so_far_v, data->arg))\n",
+        ),
+        operation: Operation::Replace(
+            "  if (apply_pass_by_reference_rules (all->args_so_far, \
+             data->arg))\n"
+                .to_string(),
+        ),
+    };
+
+    let caller_var_tracking = Edit::Anchored {
+        file: "gcc/var-tracking.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-var-tracking",
+            "\t    apply_pass_by_reference_rules (&args_so_far_v, \
+             arg);\n",
+        ),
+        operation: Operation::Replace(
+            "\t    apply_pass_by_reference_rules (args_so_far, arg);\n"
+                .to_string(),
+        ),
+    };
+
+    let caller_aarch64 = Edit::Anchored {
+        file: "gcc/config/aarch64/aarch64.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-aarch64",
+            "      apply_pass_by_reference_rules (&args_so_far_v, \
+             arg);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      apply_pass_by_reference_rules\n",
+                "\t(pack_cumulative_args (&args_so_far_v), arg);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let caller_c6x = Edit::Anchored {
+        file: "gcc/config/c6x/c6x.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-c6x",
+            "      apply_pass_by_reference_rules (&cum_v, arg);\n\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      apply_pass_by_reference_rules\n",
+                "\t(pack_cumulative_args (&cum_v), arg);\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let caller_s390 = Edit::Anchored {
+        file: "gcc/config/s390/s390.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-s390",
+            concat!(
+                "      apply_pass_by_reference_rules (&cum_v, arg);\n",
+                "\n",
+                "      parm_rtx = s390_function_arg (cum, arg);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      apply_pass_by_reference_rules\n",
+                "\t(pack_cumulative_args (&cum_v), arg);\n",
+                "\n",
+                "      parm_rtx = s390_function_arg (cum, arg);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let caller_rs6000 = Edit::Anchored {
+        file: "gcc/config/rs6000/rs6000-call.cc".into(),
+        anchor: Anchor::once(
+            "p07c24-caller-rs6000",
+            "  apply_pass_by_reference_rules (get_cumulative_args \
+             (args_so_far), arg);\n",
+        ),
+        operation: Operation::Replace(
+            "  apply_pass_by_reference_rules (args_so_far, arg);\n"
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            new_header,
+            target_header_split,
+            calls_header_include,
+            makefile_target_h,
+            calls_header,
+            calls_definition,
+            caller_function,
+            caller_var_tracking,
+            caller_aarch64,
+            caller_c6x,
+            caller_s390,
+            caller_rs6000,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("TARGET_H"),
+                "Add cumulative-args.h.",
+            ),
+            LogEntry::new(
+                "gcc/calls.cc",
+                Some("apply_pass_by_reference_rules"),
+                "Take the opaque cumulative_args_t.",
+            ),
+            LogEntry::new(
+                "gcc/calls.h",
+                Some("apply_pass_by_reference_rules"),
+                "Likewise; include the new header.",
+            ),
+            LogEntry::new(
+                "gcc/config/aarch64/aarch64.cc",
+                None,
+                "Adjust the caller.",
+            ),
+            LogEntry::new("gcc/config/c6x/c6x.cc", None, "Likewise."),
+            LogEntry::new(
+                "gcc/config/rs6000/rs6000-call.cc",
+                None,
+                "Likewise; drop the now-redundant unwrapping.",
+            ),
+            LogEntry::new("gcc/config/s390/s390.cc", None, "Likewise."),
+            LogEntry::new(
+                "gcc/function.cc",
+                None,
+                "Adjust the caller; the packed cursor is at hand.",
+            ),
+            LogEntry::new("gcc/var-tracking.cc", None, "Likewise."),
+            LogEntry::new(
+                "gcc/cumulative-args.h",
+                None,
+                "New file; cumulative_args_t moves here from \
+                 target.h.",
+            ),
+            LogEntry::new(
+                "gcc/target.h",
+                Some("cumulative_args_t"),
+                "Move to cumulative-args.h and include it.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/24-pass-by-reference".into(),
+        title: "Pass cumulative_args_t to apply_pass_by_reference_rules"
+            .into(),
+        body: vec![
+            "apply_pass_by_reference_rules never reads through the \
+             CUMULATIVE_ARGS pointer: it hands it back to the \
+             pass_by_reference hook, which takes the opaque \
+             cumulative_args_t precisely so that one core signature \
+             serves every port's argument-cursor type. Taking the \
+             opaque type in this entry point too removes the one raw \
+             CUMULATIVE_ARGS left in a shared signature its callers \
+             link against — in a multi-target compiler the raw type \
+             names the primary's structure, and a secondary backend's \
+             calls could not reach the shared definition. The four \
+             port callers wrap their cursors with \
+             pack_cumulative_args; the core callers and rs6000's \
+             already held the opaque value at hand and simply pass \
+             it. cumulative_args_t itself moves into a \
+             small header of its own, since calls.h now needs it and \
+             several of its includers see calls.h before target.h."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "dot, space, space, end of comment".into(),
+            "there should be exactly one space between function \
+             name and parenthesis"
+                .into(),
+        ],
+    }
+}
+
+/// Commit 25: immed_double_const compiles into multi-target builds.
+/// The entry point exists only when the configured target lacks wide
+/// integer support; in a multi-target build the primary has it while
+/// a secondary may not, so the secondary's blob referenced a function
+/// the build never compiled.
+fn double_const_commit() -> CommitPlan {
+    let emit_rtl_guard = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p07c25-emit-rtl-guard",
+            concat!(
+                "#if TARGET_SUPPORTS_WIDE_INT == 0\n",
+                "/* Return a CONST_DOUBLE or CONST_INT for a value \
+                 specified as a pair\n",
+                "   of ints: I0 is the low-order word and I1 is the \
+                 high-order word.\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if TARGET_SUPPORTS_WIDE_INT == 0 || \
+                 ENABLE_MULTI_TARGET\n",
+                "/* Return a CONST_DOUBLE or CONST_INT for a value \
+                 specified as a pair\n",
+                "   of ints: I0 is the low-order word and I1 is the \
+                 high-order word.\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rtl_header_guard = Edit::Anchored {
+        file: "gcc/rtl.h".into(),
+        anchor: Anchor::once(
+            "p07c25-rtl-h-guard",
+            concat!(
+                "#if TARGET_SUPPORTS_WIDE_INT == 0\n",
+                "extern rtx immed_double_const (HOST_WIDE_INT, \
+                 HOST_WIDE_INT,\n",
+                "\t\t\t       machine_mode);\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if TARGET_SUPPORTS_WIDE_INT == 0 || \
+                 ENABLE_MULTI_TARGET\n",
+                "extern rtx immed_double_const (HOST_WIDE_INT, \
+                 HOST_WIDE_INT,\n",
+                "\t\t\t       machine_mode);\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![emit_rtl_guard, rtl_header_guard],
+        log: vec![
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("immed_double_const"),
+                "Also compile it into multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/rtl.h",
+                Some("immed_double_const"),
+                "Likewise declare it.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p07-mt-build/25-double-const".into(),
+        title: "Compile immed_double_const into multi-target builds"
+            .into(),
+        body: vec![
+            "immed_double_const exists only when the configured \
+             target lacks wide integer support, but in a multi-target \
+             build one target's generated code can call it while the \
+             primary supports wide integers and the build never \
+             compiles it. Compile and declare it in multi-target \
+             builds regardless; a single-target build is unchanged. \
+             The runtime side of the divergence — core paths that \
+             test TARGET_SUPPORTS_WIDE_INT compile against the \
+             primary's value — is recorded for the activation phase, \
+             which converts the test into a per-target predicate \
+             before a no-wide-int secondary can run."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
