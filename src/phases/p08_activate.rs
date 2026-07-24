@@ -28,6 +28,7 @@ impl Phase for Activation {
             adjust_units_commit(),
             mode_const_commit(),
             union_swap_commit(),
+            install_surface_commit(),
         ])
     }
 }
@@ -3009,6 +3010,428 @@ fn union_swap_commit() -> CommitPlan {
         style_allowances: vec![
             "dot, space, space, end of comment".into(),
             "there should be no space before a left square bracket"
+                .into(),
+        ],
+    }
+}
+
+/// Commit 8: a secondary backend's installation gains its machine
+/// mode values and its GTY roots. The mode tables copy over the
+/// shared tables; the runtime adjustments route through the
+/// descriptor at the established do_compile point; the blob's root
+/// tables aggregate through a generated per-tag header and register
+/// the way plugin roots always have. The path stays fenced until the
+/// remaining surface (register information, machine_function
+/// marking) lands.
+fn install_surface_commit() -> CommitPlan {
+    let forward_declaration = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c8-forward-ggc-root",
+            "namespace diagnostics { class context; }\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "namespace diagnostics { class context; }\n",
+                "struct ggc_root_tab;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c8-descriptor-field",
+            concat!(
+                "  /* The target's runtime mode adjustments \
+                 (insn-modes.cc, or the\n",
+                "     per-target adjust unit of a multi-target \
+                 build); activation\n",
+                "     runs it after installing the value tables.  */\n",
+                "  void (*init_adjust_machine_modes) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* The target's runtime mode adjustments \
+                 (insn-modes.cc, or the\n",
+                "     per-target adjust unit of a multi-target \
+                 build); runs through\n",
+                "     the descriptor at the established point of the\n",
+                "     initialization sequence (do_compile).  */\n",
+                "  void (*init_adjust_machine_modes) (void);\n",
+                "\n",
+                "  /* The GTY root tables of the target's blob (the \
+                 per-target\n",
+                "     gengtype outputs), a null-terminated vector; \
+                 null for the\n",
+                "     primary, whose roots live in the host \
+                 tables.  */\n",
+                "  const struct ggc_root_tab *const *gt_ggc_roots;\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let adjust_accessor = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c8-adjust-accessor",
+            concat!(
+                "  cl_target_option_stream_in (data_in, bitpack, \
+                 ptr);\n",
+                "#endif\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p08-backend-adjust-accessor.h"
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_ggc_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-descriptor-ggc-include",
+            "#include \"common/common-target.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"common/common-target.h\"\n",
+                "#include \"ggc.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_gt_roots = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-descriptor-gt-roots",
+            concat!(
+                "#ifdef MT_BACKEND_MODE_TABLES\n",
+                "extern const struct mode_tables \
+                 MT_BACKEND_MODE_TABLES;\n",
+                "# define MT_BACKEND_MODE_TABLES_REF \
+                 (&MT_BACKEND_MODE_TABLES)\n",
+                "#else\n",
+                "# define MT_BACKEND_MODE_TABLES_REF NULL\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p08-descriptor-gt-roots.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_bind_roots = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-descriptor-bind-roots",
+            concat!(
+                "  MT_BACKEND_MODE_TABLES_REF,\n",
+                "  MT_RENAMED (init_adjust_machine_modes)\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  MT_BACKEND_MODE_TABLES_REF,\n",
+                "  MT_RENAMED (init_adjust_machine_modes),\n",
+                "  MT_BACKEND_GT_ROOTS_REF\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_includes = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-registry-includes",
+            concat!(
+                "#include \"common/common-target.h\"\n",
+                "#include \"target-registry.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"common/common-target.h\"\n",
+                "#include \"ggc.h\"\n",
+                "#include \"mode-tables.h\"\n",
+                "#include \"real.h\"\n",
+                "#include \"target-registry.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_install_modes = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-registry-install-modes",
+            "/* Install BACKEND's option machinery: the decode and \
+             enumeration\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                include_str!(
+                    "../../templates/gcc/snippets/\
+                     p08-registry-install-modes.cc"
+                ),
+                "/* Install BACKEND's option machinery: the decode \
+                 and enumeration\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_install_body = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-registry-install-body",
+            concat!(
+                "  mt_active_init_global_opts_from_cpp\n",
+                "    = backend->x_init_global_opts_from_cpp;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_init_global_opts_from_cpp\n",
+                "    = backend->x_init_global_opts_from_cpp;\n",
+                "\n",
+                "  if (backend->mode_tables != NULL)\n",
+                "    install_mode_tables (backend->mode_tables);\n",
+                "\n",
+                "  /* Register the target's GTY roots the way plugin \
+                 roots register.\n",
+                "     The primary carries no vector here; its roots \
+                 live in the host\n",
+                "     root tables.  Re-activation (libgccjit) must \
+                 not register a\n",
+                "     vector twice; switching back to a previously \
+                 active backend is\n",
+                "     a later phase's concern.  */\n",
+                "  if (backend->gt_ggc_roots != NULL && \
+                 gt_roots_registered != backend)\n",
+                "    {\n",
+                "      gcc_assert (gt_roots_registered == NULL);\n",
+                "      gt_roots_registered = backend;\n",
+                "      for (const struct ggc_root_tab *const *table\n",
+                "\t     = backend->gt_ggc_roots;\n",
+                "\t   *table != NULL; table++)\n",
+                "\tggc_register_root_tab (*table);\n",
+                "    }\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let toplev_adjust = Edit::Anchored {
+        file: "gcc/toplev.cc".into(),
+        anchor: Anchor::once(
+            "p08c8-toplev-adjust",
+            concat!(
+                "\t default FP formats.  */\n",
+                "      init_adjust_machine_modes ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t default FP formats.  */\n",
+                "      target_backend_init_adjust_machine_modes ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_emit_roots = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c8-makefile-emit-roots",
+            concat!(
+                "\t    -P mt-$*/gt-$$mt_base.h $$mt_gt_headers \
+                 $$mt_f \\\n",
+                "\t    || exit 1; \\\n",
+                "\tdone\n",
+                "\t$(STAMP) $@\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t    -P mt-$*/gt-$$mt_base.h $$mt_gt_headers \
+                 $$mt_f \\\n",
+                "\t    || exit 1; \\\n",
+                "\tdone\n",
+                "\t$(STAMP) $@\n",
+                "\n",
+                "# Every root table the tag's gengtype outputs \
+                 define, as\n",
+                "# MT_GT_ROOT_TAB lines for the descriptor's \
+                 aggregation.\n",
+                "mt_gt_root_sed = s/^.*ggc_root_tab \\\n",
+                "  \\(gt_ggc_r_[a-z0-9_]*\\).*/MT_GT_ROOT_TAB (\\1)/p\n",
+                "\n",
+                "$(multi_target_tags:%=mt-%/mt-gt-roots.h): \
+                 mt-%/mt-gt-roots.h: \\\n",
+                "  mt-%/s-gt-headers Makefile\n",
+                "\tsed -n '$(mt_gt_root_sed)' mt-$*/gt-*.h \\\n",
+                "\t  > tmp-mt-$*-gt-roots.h\n",
+                "\t$(SHELL) $(srcdir)/../move-if-change \
+                 tmp-mt-$*-gt-roots.h \\\n",
+                "\t  mt-$*/mt-gt-roots.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_descriptor_dep = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c8-makefile-descriptor-dep",
+            concat!(
+                "$(multi_target_tags:%=mt-%/target-backend-def.o): \
+                 \\\n",
+                "  mt-%/target-backend-def.o: \
+                 $(srcdir)/target-backend-def.cc \\\n",
+                "  mt-config-%.sh $(CONFIG_H) tree-check.h \
+                 all-tree.def gtype-desc.h \\\n",
+                "  genrtl.h $(mt_target_code_prerequisites)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(multi_target_tags:%=mt-%/target-backend-def.o): \
+                 \\\n",
+                "  mt-%/target-backend-def.o: \
+                 $(srcdir)/target-backend-def.cc \\\n",
+                "  mt-config-%.sh mt-%/mt-gt-roots.h $(CONFIG_H) \
+                 tree-check.h \\\n",
+                "  all-tree.def gtype-desc.h genrtl.h \\\n",
+                "  $(mt_target_code_prerequisites)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            forward_declaration,
+            descriptor_field,
+            adjust_accessor,
+            descriptor_ggc_include,
+            descriptor_gt_roots,
+            descriptor_bind_roots,
+            registry_includes,
+            registry_install_modes,
+            registry_install_body,
+            toplev_adjust,
+            makefile_emit_roots,
+            makefile_descriptor_dep,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_gt_root_sed"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/mt-gt-roots.h"),
+                "New rule.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/target-backend-def.o"),
+                "Depend on the tag's aggregation header.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Aggregate a secondary's root tables from the \
+                 generated mt-gt-roots.h and bind them.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add gt_ggc_roots.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend_init_adjust_machine_modes"),
+                "New accessor.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("install_mode_tables"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("gt_roots_registered"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("install_target_backend"),
+                "Install the mode tables; register the target's GTY \
+                 roots.",
+            ),
+            LogEntry::new(
+                "gcc/toplev.cc",
+                Some("do_compile"),
+                "Run the mode adjustments through the active \
+                 backend's descriptor.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/8-modes-and-roots".into(),
+        title: "Install a secondary backend's modes and GC roots"
+            .into(),
+        body: vec![
+            "Installing a backend now carries its machine modes and \
+             its garbage collection roots. The descriptor's value \
+             tables, emitted at the union numbering, copy over the \
+             shared tables host code reads, and the target's runtime \
+             mode adjustments run through the descriptor at the \
+             established do_compile point — for the primary that is \
+             the same function toplev has always called. The root \
+             tables a secondary's gengtype outputs define aggregate \
+             through a new generated per-tag header into the \
+             descriptor and register at installation the way plugin \
+             roots always have; the primary's roots live in the host \
+             root tables, exactly as in a single-target build."
+                .to_string(),
+            "The secondary path stays fenced: before the fence can \
+             lift, the register information — initializer tables the \
+             host compiled from the primary's macros — and the \
+             marking of the port-owned machine_function must reach \
+             the descriptor too. A single-target build compiles none \
+             of this, and the primary descriptor carries neither \
+             tables nor roots of its own, so a degenerate \
+             installation remains what it was."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "there should be exactly one space between function \
+             name and parenthesis"
                 .into(),
         ],
     }
