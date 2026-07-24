@@ -20,7 +20,7 @@ impl Phase for Activation {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![descriptor_surface_commit()])
+        Ok(vec![descriptor_surface_commit(), selection_commit()])
     }
 }
 
@@ -216,6 +216,259 @@ fn descriptor_surface_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 2: -fmulti-target= and the pre-decode selection. The
+/// option's own tables are per-target, so toplev::main scans argv for
+/// the selection before anything reads a table and activates the
+/// backend then; the registry's activation entry point validates the
+/// triple against the built-in targets — the degenerate selection of
+/// the primary completes, a secondary reports itself unimplemented
+/// until the installation commit.
+fn selection_commit() -> CommitPlan {
+    let common_opt = Edit::Anchored {
+        file: "gcc/common.opt".into(),
+        anchor: Anchor::once(
+            "p08c2-common-opt",
+            concat!(
+                "fmultiflags\n",
+                "Common Driver RejectNegative\n",
+                "Building block for specs-based multilib-aware \
+                 TFLAGS.\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "fmultiflags\n",
+                "Common Driver RejectNegative\n",
+                "Building block for specs-based multilib-aware \
+                 TFLAGS.\n",
+                "\n",
+                "fmulti-target=\n",
+                "Common Joined RejectNegative \
+                 Var(flag_multi_target_triple)\n",
+                "-fmulti-target=<triple>\tSelect the target backend \
+                 of a multi-target compiler.\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_declaration = Edit::Anchored {
+        file: "gcc/target-registry.h".into(),
+        anchor: Anchor::once(
+            "p08c2-registry-declaration",
+            concat!(
+                "/* Look a backend up by its canonical target \
+                 triplet; return null when\n",
+                "   the triplet is not built into this compiler.  */\n",
+                "extern const struct target_backend \
+                 *find_target_backend (const char *);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Look a backend up by its canonical target \
+                 triplet; return null when\n",
+                "   the triplet is not built into this compiler.  */\n",
+                "extern const struct target_backend \
+                 *find_target_backend (const char *);\n",
+                "\n",
+                "/* Make the backend built for a triplet the one the \
+                 compiler\n",
+                "   addresses; an unknown triplet is a fatal \
+                 error.  */\n",
+                "extern void activate_target_backend (const char *);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_definition = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c2-registry-definition",
+            concat!(
+                "const struct target_backend *\n",
+                "find_target_backend (const char *by_triple)\n",
+                "{\n",
+                "  for (unsigned int index = 0; index < \
+                 target_backend_count; index++)\n",
+                "    if (strcmp (target_backend_registry[index]\
+                 ->triple, by_triple) == 0)\n",
+                "      return target_backend_registry[index];\n",
+                "  return NULL;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p08-registry-activate.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_include = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c2-registry-include",
+            concat!(
+                "#include \"config.h\"\n",
+                "#include \"system.h\"\n",
+                "#include \"coretypes.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"config.h\"\n",
+                "#include \"system.h\"\n",
+                "#include \"coretypes.h\"\n",
+                "#include \"diagnostic-core.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let toplev_include = Edit::Anchored {
+        file: "gcc/toplev.cc".into(),
+        anchor: Anchor::once(
+            "p08c2-toplev-include",
+            "#include \"target.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"target.h\"\n",
+                "#include \"target-registry.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let toplev_prescan = Edit::Anchored {
+        file: "gcc/toplev.cc".into(),
+        anchor: Anchor::once(
+            "p08c2-toplev-prescan",
+            concat!(
+                "  /* Initialization of GCC's environment, and \
+                 diagnostics.  */\n",
+                "  general_init (argv[0], m_init_signals, std::move \
+                 (original_argv));\n",
+                "\n",
+                "  /* One-off initialization of options that does not \
+                 need to be\n",
+                "     repeated when options are added for particular \
+                 functions.  */\n",
+                "  init_options_once ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Initialization of GCC's environment, and \
+                 diagnostics.  */\n",
+                "  general_init (argv[0], m_init_signals, std::move \
+                 (original_argv));\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* Select the target backend before anything reads \
+                 an option\n",
+                "     table: the tables themselves are per-target.  \
+                 The last\n",
+                "     selection on the command line wins, as it would \
+                 if the\n",
+                "     decoded options carried the decision.  */\n",
+                "  {\n",
+                "    const char *mt_triple = NULL;\n",
+                "    for (int i = 1; i < argc; i++)\n",
+                "      if (startswith (argv[i], \"-fmulti-target=\"))\n",
+                "\tmt_triple = argv[i] + strlen \
+                 (\"-fmulti-target=\");\n",
+                "    if (mt_triple != NULL)\n",
+                "      activate_target_backend (mt_triple);\n",
+                "  }\n",
+                "#endif\n",
+                "\n",
+                "  /* One-off initialization of options that does not \
+                 need to be\n",
+                "     repeated when options are added for particular \
+                 functions.  */\n",
+                "  init_options_once ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            common_opt,
+            registry_declaration,
+            registry_definition,
+            registry_include,
+            toplev_include,
+            toplev_prescan,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/common.opt",
+                Some("fmulti-target="),
+                "New option.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("activate_target_backend"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.h",
+                Some("activate_target_backend"),
+                "Declare it.",
+            ),
+            LogEntry::new(
+                "gcc/toplev.cc",
+                Some("toplev::main"),
+                "Scan for the selection ahead of option decoding and \
+                 activate the backend.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/2-selection".into(),
+        title: "Select the target backend before options decode"
+            .into(),
+        body: vec![
+            "-fmulti-target=<triple> names the backend a multi-target \
+             compiler addresses for this invocation. The option \
+             cannot wait for option decoding, because the decode \
+             tables are themselves part of what activation installs; \
+             toplev::main therefore scans the expanded command line \
+             for the selection right after diagnostics come up, and \
+             activates the backend before anything reads an option \
+             table. The last selection wins, exactly as it would if \
+             the decoded options carried the decision, and the option \
+             still decodes normally afterwards into its own variable. \
+             Selecting a target that is not built in is a fatal error \
+             that names the built-in targets."
+                .to_string(),
+            "Activation itself is staged: selecting the primary — the \
+             degenerate self-mode case — completes, since the primary \
+             is what the compiler already addresses before any \
+             selection; selecting a secondary reports itself \
+             unimplemented until the following commit installs the \
+             descriptor's surface. invoke.texi documents the option \
+             when the behavior is complete at the end of the phase."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![
+            "optionlist",
+            "options.h",
+            "options.cc",
+            "options-save.cc",
+            "options-urls.cc",
+        ],
         style_allowances: vec![],
     }
 }
