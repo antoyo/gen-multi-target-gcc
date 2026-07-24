@@ -29,6 +29,7 @@ impl Phase for Activation {
             mode_const_commit(),
             union_swap_commit(),
             install_surface_commit(),
+            register_constants_commit(),
         ])
     }
 }
@@ -3430,6 +3431,1192 @@ fn install_surface_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![
+            "there should be exactly one space between function \
+             name and parenthesis"
+                .into(),
+        ],
+    }
+}
+
+/// One whole-file bracket conversion: every occurrence of [PATTERN]
+/// in FILE becomes the matching superset macro. The pinned COUNT
+/// keeps trunk drift loud.
+fn push_bracket_conversion(
+    edits: &mut Vec<Edit>,
+    file: &'static str,
+    pattern: &'static str,
+    count: usize,
+) {
+    let replacement = if pattern == "N_REG_CLASSES" {
+        "[MAX_REG_CLASSES]"
+    } else {
+        "[MAX_HARD_REGISTERS]"
+    };
+    edits.push(Edit::Anchored {
+        file: file.into(),
+        anchor: Anchor::all(
+            "p08c9-bracket",
+            format!("[{}]", pattern),
+            count,
+        ),
+        operation: Operation::Replace(replacement.to_string()),
+    });
+}
+
+/// Commit 9: FIRST_PSEUDO_REGISTER and N_REG_CLASSES become runtime
+/// values in multi-target host code, seeded with the primary's
+/// constants and installed at activation. Structure sizing moves to
+/// the MAX_HARD_REGISTERS / MAX_REG_CLASSES superset macros; the
+/// compiler itself enumerates every remaining constant-context use.
+fn register_constants_commit() -> CommitPlan {
+    let probe_classes = Edit::Anchored {
+        file: "gcc/genmt-maxima.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-probe-classes",
+            "  printf (\"first_pseudo_register %d\\n\", \
+             FIRST_PSEUDO_REGISTER);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"first_pseudo_register %d\\n\", \
+                 FIRST_PSEUDO_REGISTER);\n",
+                "  printf (\"n_reg_classes %d\\n\", \
+                 (int) N_REG_CLASSES);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let maxima_classes = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c9-maxima-classes",
+            concat!(
+                "\t\tprintf \"#define MT_MAX_HARD_REGISTERS %d\\n\", \
+                 \\\n",
+                "\t\t  mt_max[\"first_pseudo_register\"]; \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t\tprintf \"#define MT_MAX_HARD_REGISTERS %d\\n\", \
+                 \\\n",
+                "\t\t  mt_max[\"first_pseudo_register\"]; \\\n",
+                "\t\tprintf \"#define MT_MAX_REG_CLASSES %d\\n\", \
+                 \\\n",
+                "\t\t  mt_max[\"n_reg_classes\"]; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c9-defaults-flip",
+            concat!(
+                "#ifndef MAX_HARD_REGISTERS\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (GENERATOR_FILE)\n",
+                "#include \"mt-maxima.h\"\n",
+                "#define MAX_HARD_REGISTERS MT_MAX_HARD_REGISTERS\n",
+                "#else\n",
+                "#define MAX_HARD_REGISTERS FIRST_PSEUDO_REGISTER\n",
+                "#endif\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifndef MAX_HARD_REGISTERS\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (GENERATOR_FILE)\n",
+                "#include \"mt-maxima.h\"\n",
+                "#define MAX_HARD_REGISTERS MT_MAX_HARD_REGISTERS\n",
+                "#define MAX_REG_CLASSES MT_MAX_REG_CLASSES\n",
+                "#else\n",
+                "#define MAX_HARD_REGISTERS FIRST_PSEUDO_REGISTER\n",
+                "#define MAX_REG_CLASSES N_REG_CLASSES\n",
+                "#endif\n",
+                "#endif\n",
+                "\n",
+                "/* Host code of a multi-target build iterates the \
+                 ACTIVE target's\n",
+                "   registers and register classes: the two counts \
+                 become runtime\n",
+                "   values that activation installs.  Target code \
+                 and generator\n",
+                "   programs keep their native constants, and \
+                 structures are sized\n",
+                "   by the MAX_* superset macros throughout.  The \
+                 registry seeds\n",
+                "   the runtime values from the primary's constants \
+                 under\n",
+                "   MT_NATIVE_REGISTER_CONSTANTS.  */\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (GENERATOR_FILE) \\\n",
+                "  && !defined (IN_TARGET_CODE) \\\n",
+                "  && !defined (MT_NATIVE_REGISTER_CONSTANTS)\n",
+                "extern unsigned int mt_first_pseudo_register;\n",
+                "extern int mt_n_reg_classes;\n",
+                "#undef FIRST_PSEUDO_REGISTER\n",
+                "#define FIRST_PSEUDO_REGISTER \
+                 mt_first_pseudo_register\n",
+                "#undef N_REG_CLASSES\n",
+                "#define N_REG_CLASSES mt_n_reg_classes\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_marker = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-registry-marker",
+            concat!(
+                "#include \"config.h\"\n",
+                "#include \"system.h\"\n",
+                "#include \"coretypes.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"config.h\"\n",
+                "#include \"system.h\"\n",
+                "#include \"coretypes.h\"\n",
+                "/* This unit seeds the runtime register counts from \
+                 the primary's\n",
+                "   native constants; see defaults.h.  */\n",
+                "#define MT_NATIVE_REGISTER_CONSTANTS 1\n",
+                "#include \"tm.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_seeds = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-registry-seeds",
+            concat!(
+                "extern struct gcc_target mt_targetm;\n",
+                "struct gcc_target *mt_targetm_pnt = &mt_targetm;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern struct gcc_target mt_targetm;\n",
+                "struct gcc_target *mt_targetm_pnt = &mt_targetm;\n",
+                "\n",
+                "/* The active target's register counts — \
+                 FIRST_PSEUDO_REGISTER and\n",
+                "   N_REG_CLASSES for host code; see defaults.h.  \
+                 Activation\n",
+                "   installs the selected target's values.  */\n",
+                "unsigned int mt_first_pseudo_register = \
+                 FIRST_PSEUDO_REGISTER;\n",
+                "int mt_n_reg_classes = N_REG_CLASSES;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let mut edits: Vec<Edit> = vec![
+        probe_classes,
+        maxima_classes,
+        defaults_flip,
+        registry_marker,
+        registry_seeds,
+    ];
+    push_bracket_conversion(&mut edits, "gcc/builtins.h",
+        "FIRST_PSEUDO_REGISTER", 2);
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "  regno_save_mem[FIRST_PSEUDO_REGISTER][MAX_MOVE_MAX / MIN_UNITS_PER_WORD + 1];\n",
+        ),
+        operation: Operation::Replace(
+            "  regno_save_mem[MAX_HARD_REGISTERS][MAX_MOVE_MAX / MIN_UNITS_PER_WORD + 1];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx save_slots[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx save_slots[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static struct saved_hard_reg *hard_reg_map[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static struct saved_hard_reg *hard_reg_map[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static struct saved_hard_reg *all_saved_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static struct saved_hard_reg *all_saved_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/df-scan.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/dwarf2cfi.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/emit-rtl.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/gcse.cc",
+        "N_REG_CLASSES", 2);
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int curr_reg_pressure[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int curr_reg_pressure[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int saved_reg_pressure[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int saved_reg_pressure[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int sched_class_regs_num[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int sched_class_regs_num[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int call_saved_regs_num[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int call_saved_regs_num[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int fixed_regs_num[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int fixed_regs_num[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "  struct model_pressure_limit limits[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  struct model_pressure_limit limits[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/hard-reg-set.h",
+        "N_REG_CLASSES", 9);
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-build.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static pool_allocator *cost_vector_pool[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static pool_allocator *cost_vector_pool[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-color.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static bool allocated_hardreg_p[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static bool allocated_hardreg_p[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-costs.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "  enum reg_class classes[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  enum reg_class classes[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-costs.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "  int index[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int index[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-costs.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static cost_classes_t cost_classes_aclass_cache[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static cost_classes_t cost_classes_aclass_cache[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/ira-costs.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/ira-emit.cc",
+        "FIRST_PSEUDO_REGISTER", 2);
+    push_bracket_conversion(&mut edits, "gcc/ira-int.h",
+        "N_REG_CLASSES", 21);
+    push_bracket_conversion(&mut edits, "gcc/ira-int.h",
+        "FIRST_PSEUDO_REGISTER", 4);
+    push_bracket_conversion(&mut edits, "gcc/ira-lives.cc",
+        "N_REG_CLASSES", 2);
+    edits.push(Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int allocno_class_order[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int allocno_class_order[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/ira.h",
+        "N_REG_CLASSES", 18);
+    push_bracket_conversion(&mut edits, "gcc/ira.h",
+        "FIRST_PSEUDO_REGISTER", 2);
+    edits.push(Edit::Anchored {
+        file: "gcc/loop-invariant.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "  int max_reg_pressure[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int max_reg_pressure[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/loop-invariant.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int curr_reg_pressure[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "static int curr_reg_pressure[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/lra-assigns.cc",
+        "FIRST_PSEUDO_REGISTER", 4);
+    push_bracket_conversion(&mut edits, "gcc/lra-eliminations.cc",
+        "FIRST_PSEUDO_REGISTER", 3);
+    push_bracket_conversion(&mut edits, "gcc/lra-int.h",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/lra-lives.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/postreload.cc",
+        "FIRST_PSEUDO_REGISTER", 6);
+    push_bracket_conversion(&mut edits, "gcc/regcprop.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+    push_bracket_conversion(&mut edits, "gcc/reginfo.cc",
+        "N_REG_CLASSES", 1);
+    edits.push(Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-alloc-order",
+            "static int initial_reg_alloc_order[FIRST_PSEUDO_REGISTER] \
+             = REG_ALLOC_ORDER;\n",
+        ),
+        operation: Operation::Replace(
+            "static int initial_reg_alloc_order[] = REG_ALLOC_ORDER;\n"
+                .to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/regrename.cc",
+        "FIRST_PSEUDO_REGISTER", 2);
+    push_bracket_conversion(&mut edits, "gcc/regs.h",
+        "N_REG_CLASSES", 2);
+    push_bracket_conversion(&mut edits, "gcc/regs.h",
+        "FIRST_PSEUDO_REGISTER", 2);
+    push_bracket_conversion(&mut edits, "gcc/reload.h",
+        "FIRST_PSEUDO_REGISTER", 3);
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int reg_reloaded_contents[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static int reg_reloaded_contents[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx_insn *reg_reloaded_insn[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx_insn *reg_reloaded_insn[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx spill_reg_rtx[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx spill_reg_rtx[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx_insn *spill_reg_store[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx_insn *spill_reg_store[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx spill_reg_stored_to[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx spill_reg_stored_to[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static short spill_reg_order[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static short spill_reg_order[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static short spill_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static short spill_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx spill_stack_slot[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx spill_stack_slot[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static poly_uint64 spill_stack_slot_width[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static poly_uint64 spill_stack_slot_width[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int spill_cost[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static int spill_cost[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int spill_add_cost[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static int spill_add_cost[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static int hard_regno_to_pseudo_regno[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static int hard_regno_to_pseudo_regno[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-site",
+            "static rtx_insn *new_spill_reg_store[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx_insn *new_spill_reg_store[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    push_bracket_conversion(&mut edits, "gcc/rtl.h",
+        "FIRST_PSEUDO_REGISTER", 2);
+    push_bracket_conversion(&mut edits, "gcc/sched-deps.cc",
+        "N_REG_CLASSES", 1);
+    push_bracket_conversion(&mut edits, "gcc/sel-sched.cc",
+        "FIRST_PSEUDO_REGISTER", 2);
+    push_bracket_conversion(&mut edits, "gcc/var-tracking.cc",
+        "FIRST_PSEUDO_REGISTER", 1);
+
+    edits.push(Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-reg-ints",
+            "#define N_REG_INTS  \\\n\
+             \x20 ((FIRST_PSEUDO_REGISTER + (32 - 1)) / 32)\n",
+        ),
+        operation: Operation::Replace(
+            "#define N_REG_INTS  \\\n\
+             \x20 ((MAX_HARD_REGISTERS + (32 - 1)) / 32)\n"
+                .to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-varasm-assert",
+            "  static_assert (FIRST_PSEUDO_REGISTER <= INT_MAX, \"\");\n",
+        ),
+        operation: Operation::Replace(
+            "  static_assert (MAX_HARD_REGISTERS <= INT_MAX, \"\");\n"
+                .to_string(),
+        ),
+    });
+
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-death",
+            "  static int death[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  static int death[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-max-pressure",
+            "  static int max_reg_pressure[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  static int max_reg_pressure[MAX_REG_CLASSES];\n"
+                .to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-last-move-cost",
+            "  static unsigned short last_move_cost[N_REG_CLASSES]\
+             [N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  static unsigned short\n    \
+             last_move_cost[MAX_REG_CLASSES][MAX_REG_CLASSES];\n"
+                .to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "      struct saved_hard_reg *call_saved_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "      struct saved_hard_reg *call_saved_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "      rtx prev_save_slots[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "      rtx prev_save_slots[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/caller-save.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  machine_mode save_mode [FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  machine_mode save_mode[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/compare-elim.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  rtx_insn *last_setter[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  rtx_insn *last_setter[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/cselib.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "#define MAX_SETS (FIRST_PSEUDO_REGISTER * 2)\n",
+        ),
+        operation: Operation::Replace(
+            "#define MAX_SETS (MAX_HARD_REGISTERS * 2)\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  } uses[FIRST_PSEUDO_REGISTER + MAX_RECOG_OPERANDS];\n",
+        ),
+        operation: Operation::Replace(
+            "  } uses[MAX_HARD_REGISTERS + MAX_RECOG_OPERANDS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  int delta[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int delta[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  int insn_death[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int insn_death[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  int before[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int before[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/haifa-sched.cc".into(),
+        anchor: Anchor::all(
+            "p08c9-vla",
+            "  int death[N_REG_CLASSES];\n",
+            2,
+        ),
+        operation: Operation::Replace(
+            "  int death[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-build.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  bitmap_head dead_points[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  bitmap_head dead_points[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  bool important_class_p[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  bool important_class_p[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  enum reg_class pressure_classes[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  enum reg_class pressure_classes[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-color.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  static int costs[FIRST_PSEUDO_REGISTER], full_costs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  static int costs[MAX_HARD_REGISTERS];\n"
+                .to_string()
+                + "  static int full_costs[MAX_HARD_REGISTERS];\n",
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-color.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  int costs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  int costs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/ira-costs.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  int map[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  int map[MAX_REG_CLASSES];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/loop-invariant.cc".into(),
+        anchor: Anchor::all(
+            "p08c9-vla",
+            "  unsigned aregs_needed[N_REG_CLASSES]",
+            2,
+        ),
+        operation: Operation::Replace(
+            "  unsigned aregs_needed[MAX_REG_CLASSES]".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/loop-invariant.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  unsigned i, regs_used, regs_needed[N_REG_CLASSES], \
+             new_regs[N_REG_CLASSES];\n",
+        ),
+        operation: Operation::Replace(
+            "  unsigned i, regs_used, regs_needed[MAX_REG_CLASSES],\n    \
+             new_regs[MAX_REG_CLASSES];\n"
+                .to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/loop-invariant.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-regs-set",
+            "static rtx regs_set[(FIRST_PSEUDO_REGISTER > \
+             MAX_RECOG_OPERANDS\n\t\t     ? FIRST_PSEUDO_REGISTER : \
+             MAX_RECOG_OPERANDS) * 2];\n",
+        ),
+        operation: Operation::Replace(
+            "static rtx regs_set[(MAX_HARD_REGISTERS > \
+             MAX_RECOG_OPERANDS\n\t\t     ? MAX_HARD_REGISTERS : \
+             MAX_RECOG_OPERANDS) * 2];\n"
+                .to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/lra.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "      int n_hard_regs, regno, arg_hard_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "      int n_hard_regs, regno, arg_hard_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reg-stack.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  char reg_used_as_output[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  char reg_used_as_output[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reg-stack.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  char implicitly_dies[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  char implicitly_dies[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reg-stack.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  char explicitly_used[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  char explicitly_used[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  static int regno_pseudo_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  static int regno_pseudo_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    edits.push(Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c9-vla",
+            "  static int best_regno_pseudo_regs[FIRST_PSEUDO_REGISTER];\n",
+        ),
+        operation: Operation::Replace(
+            "  static int best_regno_pseudo_regs[MAX_HARD_REGISTERS];\n".to_string(),
+        ),
+    });
+    for (file, identifier, old_line, new_lines) in [
+        (
+            "gcc/emit-rtl.cc",
+            "p08c9-wrap-clobbers",
+            "static GTY((deletable)) rtx hard_reg_clobbers \
+             [NUM_MACHINE_MODES][MAX_HARD_REGISTERS];\n",
+            "static GTY((deletable)) rtx\n  \
+             hard_reg_clobbers[NUM_MACHINE_MODES][MAX_HARD_REGISTERS];\n",
+        ),
+        (
+            "gcc/ira-int.h",
+            "p08c9-wrap-super",
+            "  enum reg_class x_ira_reg_class_super_classes\
+             [MAX_REG_CLASSES][MAX_REG_CLASSES];\n",
+            "  enum reg_class\n    x_ira_reg_class_super_classes\
+             [MAX_REG_CLASSES][MAX_REG_CLASSES];\n",
+        ),
+        (
+            "gcc/ira.h",
+            "p08c9-wrap-prohibited",
+            "  HARD_REG_SET x_ira_prohibited_class_mode_regs\
+             [MAX_REG_CLASSES][NUM_MACHINE_MODES];\n",
+            "  HARD_REG_SET\n    x_ira_prohibited_class_mode_regs\
+             [MAX_REG_CLASSES][NUM_MACHINE_MODES];\n",
+        ),
+        (
+            "gcc/ira.h",
+            "p08c9-wrap-exclude",
+            "  HARD_REG_SET x_ira_exclude_class_mode_regs\
+             [MAX_REG_CLASSES][NUM_MACHINE_MODES];\n",
+            "  HARD_REG_SET\n    x_ira_exclude_class_mode_regs\
+             [MAX_REG_CLASSES][NUM_MACHINE_MODES];\n",
+        ),
+    ] {
+        edits.push(Edit::Anchored {
+            file: file.into(),
+            anchor: Anchor::once(identifier, old_line),
+            operation: Operation::Replace(new_lines.to_string()),
+        });
+    }
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-maxima.h"),
+                "Merge the register class counts.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                Some("MAX_REG_CLASSES"),
+                "New superset macro.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                Some("FIRST_PSEUDO_REGISTER, N_REG_CLASSES"),
+                "Become the runtime counts in multi-target host \
+                 code.",
+            ),
+            LogEntry::new(
+                "gcc/genmt-maxima.cc",
+                Some("main"),
+                "Print N_REG_CLASSES.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_first_pseudo_register, mt_n_reg_classes"),
+                "New variables, seeded with the primary's \
+                 constants.",
+            ),
+            LogEntry::new(
+                "gcc/builtins.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/caller-save.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/df-scan.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/dwarf2cfi.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/gcse.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/haifa-sched.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-build.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-color.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-costs.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-emit.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-int.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira-lives.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/ira.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/loop-invariant.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/lra-assigns.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/lra-eliminations.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/lra-int.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/lra-lives.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/postreload.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/regcprop.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/regrename.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/regs.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/reload.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/rtl.h",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/sched-deps.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/sel-sched.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/var-tracking.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/reginfo.cc",
+                Some("N_REG_INTS"),
+                "Compute from MAX_HARD_REGISTERS; size the \
+                 register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/compare-elim.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/cselib.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/lra.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/reg-stack.cc",
+                None,
+                "Size register-indexed arrays with the superset macros.",
+            ),
+            LogEntry::new(
+                "gcc/varasm.cc",
+                None,
+                "Assert against MAX_HARD_REGISTERS.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/9-register-constants".into(),
+        title: "Give host code runtime register counts".into(),
+        body: vec![
+            "Core code iterates hard registers and register classes \
+             with FIRST_PSEUDO_REGISTER and N_REG_CLASSES bounds \
+             compiled from the primary's macros, and a secondary \
+             may well have more of either — an activated backend \
+             would see its upper registers simply never visited. In \
+             a multi-target build the two names now expand, for \
+             host code only, to runtime counts that activation \
+             installs; target code and the generator programs keep \
+             their native constants, and every structure dimension \
+             moves to the MAX_HARD_REGISTERS and new \
+             MAX_REG_CLASSES superset macros, which a single-target \
+             build defines as exactly the native constants."
+                .to_string(),
+            "The rows and bits between an active target's counts \
+             and the superset stay zero, exactly as the \
+             MAX_HARD_REGISTERS commit established for the hard \
+             register sets."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "there should be no space before a left square bracket"
+                .into(),
             "there should be exactly one space between function \
              name and parenthesis"
                 .into(),
