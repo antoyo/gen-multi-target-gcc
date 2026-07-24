@@ -26,6 +26,7 @@ impl Phase for Activation {
             option_tables_commit(),
             targetm_commit(),
             adjust_units_commit(),
+            mode_const_commit(),
         ])
     }
 }
@@ -1569,5 +1570,502 @@ fn adjust_units_commit() -> CommitPlan {
             "there should be no space before a left square bracket"
                 .into(),
         ],
+    }
+}
+
+/// Commit 6: every mode table becomes installable. Seven tables were
+/// unconditionally const — genmodes and machmode.h grow const
+/// qualifier macros for them, spelled const in single-target builds
+/// so nothing changes, and the union header of a multi-target build
+/// now spells every qualifier empty, since activation installs the
+/// active target's values into all of them.
+fn mode_const_commit() -> CommitPlan {
+    let genmodes_new_macros = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-genmodes-new-macros",
+            concat!(
+                "  printf (\"#define CONST_MODE_IBIT%s\\n\", adj_ibit \
+                 ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_FBIT%s\\n\", adj_fbit \
+                 ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_MASK%s\\n\", \
+                 adj_nunits ? \"\" : \" const\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"#define CONST_MODE_IBIT%s\\n\", adj_ibit \
+                 ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_FBIT%s\\n\", adj_fbit \
+                 ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_MASK%s\\n\", \
+                 adj_nunits ? \"\" : \" const\");\n",
+                "  /* No target adjusts these at run time; a \
+                 multi-target build's\n",
+                "     union header spells them empty, because \
+                 activation installs\n",
+                "     the active target's values.  */\n",
+                "  printf (\"#define CONST_MODE_WIDER const\\n\");\n",
+                "  printf (\"#define CONST_MODE_INNER const\\n\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_PRECISION \
+                 const\\n\");\n",
+                "  printf (\"#define CONST_MODE_COMPLEX const\\n\");\n",
+                "  printf (\"#define CONST_MODE_NARROWEST const\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_qual_decl = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-genmodes-qual-decl",
+            concat!(
+                "#define print_decl(TYPE, NAME, ASIZE) \\\n",
+                "  puts (\"\\nconst \" TYPE \" \" NAME \"[\" ASIZE \"] \
+                 =\\n{\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#define print_decl(TYPE, NAME, ASIZE) \\\n",
+                "  puts (\"\\nconst \" TYPE \" \" NAME \"[\" ASIZE \"] \
+                 =\\n{\");\n",
+                "\n",
+                "/* The same, under a named const qualifier macro; \
+                 see the\n",
+                "   CONST_MODE_* block above.  */\n",
+                "#define print_qual_decl(QUAL, TYPE, NAME, ASIZE) \\\n",
+                "  puts (\"\\n\" QUAL \" \" TYPE \" \" NAME \"[\" \
+                 ASIZE \"] =\\n{\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let convert_next = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-next",
+            "  print_decl (\"unsigned short\", \"mode_next\", \
+             \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_WIDER\", \"unsigned \
+             short\", \"mode_next\",\n\t\t   \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_wider = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-wider",
+            "  print_decl (\"unsigned short\", \"mode_wider\", \
+             \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_WIDER\", \"unsigned \
+             short\", \"mode_wider\",\n\t\t   \
+             \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_2xwider = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-2xwider",
+            "  print_decl (\"unsigned short\", \"mode_2xwider\", \
+             \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_WIDER\", \"unsigned \
+             short\", \"mode_2xwider\",\n\t\t   \
+             \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_complex = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-complex",
+            "  print_decl (\"unsigned short\", \"mode_complex\", \
+             \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_COMPLEX\", \"unsigned \
+             short\", \"mode_complex\",\n\t\t   \
+             \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_inner = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-inner",
+            "  print_decl (\"unsigned short\", \"mode_inner\", \
+             \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_INNER\", \"unsigned \
+             short\", \"mode_inner\",\n\t\t   \
+             \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_unit_precision = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-unit-precision",
+            "  print_decl (\"unsigned short\", \
+             \"mode_unit_precision\", \"NUM_MACHINE_MODES\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_UNIT_PRECISION\", \
+             \"unsigned short\",\n\t\t   \"mode_unit_precision\", \
+             \"NUM_MACHINE_MODES\");\n"
+                .to_string(),
+        ),
+    };
+
+    let convert_narrowest = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-convert-narrowest",
+            "  print_decl (\"unsigned short\", \
+             \"class_narrowest_mode\", \"MAX_MODE_CLASS\");\n",
+        ),
+        operation: Operation::Replace(
+            "  print_qual_decl (\"CONST_MODE_NARROWEST\", \"unsigned \
+             short\",\n\t\t   \"class_narrowest_mode\", \
+             \"MAX_MODE_CLASS\");\n"
+                .to_string(),
+        ),
+    };
+
+    let min_defines = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-min-defines",
+            concat!(
+                "  emit_min_insn_modes_c_header ();\n",
+                "  emit_mode_name ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  emit_min_insn_modes_c_header ();\n",
+                "  puts (\"#define CONST_MODE_WIDER const\\n\"\n",
+                "\t\"#define CONST_MODE_INNER const\\n\"\n",
+                "\t\"#define CONST_MODE_NARROWEST const\");\n",
+                "  emit_mode_name ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let machmode_inner = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c6-machmode-inner",
+            "extern const unsigned short \
+             mode_inner[NUM_MACHINE_MODES];\n",
+        ),
+        operation: Operation::Replace(
+            "extern CONST_MODE_INNER unsigned short \
+             mode_inner[NUM_MACHINE_MODES];\n"
+                .to_string(),
+        ),
+    };
+
+    let machmode_unit_precision = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c6-machmode-unit-precision",
+            "extern const unsigned short \
+             mode_unit_precision[NUM_MACHINE_MODES];\n",
+        ),
+        operation: Operation::Replace(
+            "extern CONST_MODE_UNIT_PRECISION unsigned short\n  \
+             mode_unit_precision[NUM_MACHINE_MODES];\n"
+                .to_string(),
+        ),
+    };
+
+    let machmode_wider_family = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c6-machmode-wider-family",
+            concat!(
+                "extern const unsigned short \
+                 mode_next[NUM_MACHINE_MODES];\n",
+                "extern const unsigned short \
+                 mode_wider[NUM_MACHINE_MODES];\n",
+                "extern const unsigned short \
+                 mode_2xwider[NUM_MACHINE_MODES];\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern CONST_MODE_WIDER unsigned short \
+                 mode_next[NUM_MACHINE_MODES];\n",
+                "extern CONST_MODE_WIDER unsigned short \
+                 mode_wider[NUM_MACHINE_MODES];\n",
+                "extern CONST_MODE_WIDER unsigned short \
+                 mode_2xwider[NUM_MACHINE_MODES];\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let machmode_complex = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c6-machmode-complex",
+            "extern const unsigned short \
+             mode_complex[NUM_MACHINE_MODES];\n",
+        ),
+        operation: Operation::Replace(
+            "extern CONST_MODE_COMPLEX unsigned short \
+             mode_complex[NUM_MACHINE_MODES];\n"
+                .to_string(),
+        ),
+    };
+
+    let machmode_narrowest = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c6-machmode-narrowest",
+            "extern const unsigned short \
+             class_narrowest_mode[MAX_MODE_CLASS];\n",
+        ),
+        operation: Operation::Replace(
+            "extern CONST_MODE_NARROWEST unsigned short\n  \
+             class_narrowest_mode[MAX_MODE_CLASS];\n"
+                .to_string(),
+        ),
+    };
+
+    let merge_flatten = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-flatten",
+            concat!(
+                "  /* A property is constant only if no target \
+                 adjusts it at run time\n",
+                "     and the targets agree on it, since activation \
+                 installs the active\n",
+                "     target's values.  */\n",
+                "  union_variance variance = compute_union_variance \
+                 ();\n",
+                "  printf (\"#define CONST_MODE_NUNITS%s\\n\", \
+                 variance.nunits ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_PRECISION%s\\n\",\n",
+                "\t  variance.nunits ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_SIZE%s\\n\",\n",
+                "\t  variance.bytesize || variance.nunits ? \"\" : \" \
+                 const\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_SIZE%s\\n\",\n",
+                "\t  variance.bytesize ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_BASE_ALIGN%s\\n\",\n",
+                "\t  variance.alignment ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_IBIT%s\\n\", \
+                 variance.ibit ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_FBIT%s\\n\", \
+                 variance.fbit ? \"\" : \" const\");\n",
+                "  printf (\"#define CONST_MODE_MASK%s\\n\", \
+                 variance.nunits ? \"\" : \" const\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Activation installs the active target's values \
+                 into every\n",
+                "     table, so none of them is const in a \
+                 multi-target build.  */\n",
+                "  printf (\"#define CONST_MODE_NUNITS\\n\");\n",
+                "  printf (\"#define CONST_MODE_PRECISION\\n\");\n",
+                "  printf (\"#define CONST_MODE_SIZE\\n\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_SIZE\\n\");\n",
+                "  printf (\"#define CONST_MODE_BASE_ALIGN\\n\");\n",
+                "  printf (\"#define CONST_MODE_IBIT\\n\");\n",
+                "  printf (\"#define CONST_MODE_FBIT\\n\");\n",
+                "  printf (\"#define CONST_MODE_MASK\\n\");\n",
+                "  printf (\"#define CONST_MODE_WIDER\\n\");\n",
+                "  printf (\"#define CONST_MODE_INNER\\n\");\n",
+                "  printf (\"#define CONST_MODE_UNIT_PRECISION\\n\");\n",
+                "  printf (\"#define CONST_MODE_COMPLEX\\n\");\n",
+                "  printf (\"#define CONST_MODE_NARROWEST\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_inline_externs = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-externs",
+            concat!(
+                "  std::string table_extern\n",
+                "    (variance.bytesize || variance.nunits ? \"\" : \
+                 \"const \");\n",
+                "  table_extern += \"poly_uint16 mode_size\";\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Nothing here is const; see the union header's \
+                 qualifiers.  */\n",
+                "  std::string table_extern (\"poly_uint16 \
+                 mode_size\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_inline_nunits = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-nunits",
+            concat!(
+                "  table_extern = variance.nunits ? \"\" : \"const \
+                 \";\n",
+                "  table_extern += \"poly_uint16 mode_nunits\";\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            "  table_extern = \"poly_uint16 mode_nunits\";\n"
+                .to_string(),
+        ),
+    };
+
+    let merge_inline_inner = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-inner",
+            "  table_extern = \"const unsigned short mode_inner\";\n",
+        ),
+        operation: Operation::Replace(
+            "  table_extern = \"unsigned short mode_inner\";\n"
+                .to_string(),
+        ),
+    };
+
+    let merge_inline_unit_size = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-unit-size",
+            "  table_extern = \"CONST_MODE_UNIT_SIZE unsigned char \
+             mode_unit_size\";\n",
+        ),
+        operation: Operation::Replace(
+            "  table_extern = \"unsigned char mode_unit_size\";\n"
+                .to_string(),
+        ),
+    };
+
+    let merge_inline_unit_precision = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-unit-precision",
+            "  table_extern = \"const unsigned short \
+             mode_unit_precision\";\n",
+        ),
+        operation: Operation::Replace(
+            "  table_extern = \"unsigned short mode_unit_precision\";\n"
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            merge_inline_externs,
+            merge_inline_nunits,
+            merge_inline_inner,
+            merge_inline_unit_size,
+            merge_inline_unit_precision,
+            genmodes_new_macros,
+            genmodes_qual_decl,
+            convert_next,
+            convert_wider,
+            convert_2xwider,
+            convert_complex,
+            convert_inner,
+            convert_unit_precision,
+            convert_narrowest,
+            min_defines,
+            machmode_inner,
+            machmode_unit_precision,
+            machmode_wider_family,
+            machmode_complex,
+            machmode_narrowest,
+            merge_flatten,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_union_header, emit_union_inline_header"),
+                "Spell every const qualifier empty; activation \
+                 installs every table.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("print_qual_decl"),
+                "New macro.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some(
+                    "emit_mode_wider, emit_mode_complex, \
+                     emit_mode_inner, emit_mode_unit_precision, \
+                     emit_class_narrowest_mode",
+                ),
+                "Emit under named const qualifier macros.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("emit_insn_modes_h, emit_min_insn_modes_c"),
+                "Define them.",
+            ),
+            LogEntry::new(
+                "gcc/machmode.h",
+                None,
+                "Declare the seven tables under the macros.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/6-mode-table-const".into(),
+        title: "Make every mode table installable".into(),
+        body: vec![
+            "Activation installs the active target's mode values \
+             into the shared tables, and seven of them — the wider \
+             and next chains, the inner, complex and unit-precision \
+             tables, and the class-narrowest table — were \
+             unconditionally const, because no single target adjusts \
+             them at run time. They now sit under named const \
+             qualifier macros like the adjustable tables always \
+             have: a single-target build spells every one of the new \
+             macros const, so its object code is unchanged and only \
+             the generated spelling moves; the union header of a \
+             multi-target build spells every qualifier empty — the \
+             old variance analysis under-approximated, since \
+             installation writes whole tables, not just the \
+             properties that differ."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![
+            "insn-modes.h",
+            "insn-modes.cc",
+            "min-insn-modes.cc",
+        ],
+        style_allowances: vec![],
     }
 }
