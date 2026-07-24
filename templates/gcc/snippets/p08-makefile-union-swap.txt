@@ -1,0 +1,19 @@
+
+# Multi-target host compilation happens at the union mode numbering:
+# core code and every target's units agree on the mode enum, so the
+# values one unit stores mean the same in every other.  The
+# per-target directories keep the native headers for the target's
+# build programs; host compiles shadow them with the union staging
+# copies, and predefine the target's own native poly_int count for
+# the fixed-size-mode and conversion gates.
+ifneq ($(multi_target_tags),)
+
+mt_native_tag = $(or $(patsubst %/,%,$(filter-out ./,$(dir $*))),$*)
+mt_host_context_flags = -I mt-union \
+  -DMT_NATIVE_POLY_COEFFS=`sed -n \
+    's/^param poly_int_coeffs //p' \
+    mt-$(mt_native_tag)/insn-modes.dump`
+
+s-modes: $(mt_mode_dumps) build/genmodes-merge$(build_exeext)
+
+endif

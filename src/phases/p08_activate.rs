@@ -27,6 +27,7 @@ impl Phase for Activation {
             targetm_commit(),
             adjust_units_commit(),
             mode_const_commit(),
+            union_swap_commit(),
         ])
     }
 }
@@ -2067,5 +2068,948 @@ fn mode_const_commit() -> CommitPlan {
             "min-insn-modes.cc",
         ],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 7: the union mode numbering becomes the host numbering.
+/// The build's own insn-modes trio comes from genmodes-merge in
+/// multi-target builds — union-sized tables holding the primary's
+/// values, the primary's own symbolic adjustments appended — and
+/// every per-target host unit compiles against the union staging
+/// headers, with its native poly_int count predefined for the gates.
+fn union_swap_commit() -> CommitPlan {
+    let merge_coeffs_vector = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-coeffs-vector",
+            "static unsigned int poly_int_coeffs_param = 1;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static unsigned int poly_int_coeffs_param = 1;\n",
+                "\n",
+                "/* Each dump's own count, in dump order.  */\n",
+                "static std::vector<unsigned int> target_poly_coeffs;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_coeffs_read = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-coeffs-read",
+            concat!(
+                "\t  else if (tokens[1] == \"poly_int_coeffs\")\n",
+                "\t    poly_int_coeffs_param = MAX \
+                 (poly_int_coeffs_param, value);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  else if (tokens[1] == \"poly_int_coeffs\")\n",
+                "\t    {\n",
+                "\t      poly_int_coeffs_param = MAX \
+                 (poly_int_coeffs_param, value);\n",
+                "\t      target_poly_coeffs.push_back (value);\n",
+                "\t    }\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_header_native = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-header-native",
+            "  printf (\"#define NUM_POLY_INT_COEFFS %u\\n\", \
+             poly_int_coeffs_param);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"#define NUM_POLY_INT_COEFFS %u\\n\", \
+                 poly_int_coeffs_param);\n",
+                "  printf (\"#ifndef MT_NATIVE_POLY_COEFFS\\n\"\n",
+                "\t  \"/* The primary target's own count; a target \
+                 unit's compile\\n\"\n",
+                "\t  \"   predefines its own.  */\\n\"\n",
+                "\t  \"#define MT_NATIVE_POLY_COEFFS %u\\n\"\n",
+                "\t  \"#endif\\n\", target_poly_coeffs[0]);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_core_target_decl = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-core-target-decl",
+            concat!(
+                "  bool emit_header = false, emit_inline = false;\n",
+                "  std::string tables_target;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  bool emit_header = false, emit_inline = false;\n",
+                "  std::string tables_target;\n",
+                "  std::string core_target;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_core_arm = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-core-arm",
+            concat!(
+                "  else if (argc > 2 && !strcmp (argv[1], \"-d\"))\n",
+                "    {\n",
+                "      tables_target = argv[2];\n",
+                "      first_argument = 3;\n",
+                "    }\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  else if (argc > 2 && !strcmp (argv[1], \"-d\"))\n",
+                "    {\n",
+                "      tables_target = argv[2];\n",
+                "      first_argument = 3;\n",
+                "    }\n",
+                "  else if (argc > 2 && !strcmp (argv[1], \"-c\"))\n",
+                "    {\n",
+                "      core_target = argv[2];\n",
+                "      first_argument = 3;\n",
+                "    }\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_usage = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-usage",
+            "    fatal (\"usage: %s [-h|-i|-d <target>] <name>=<dump> \
+             ...\",\n",
+        ),
+        operation: Operation::Replace(
+            "    fatal (\"usage: %s [-h|-i|-d <target>|-c <target>] \
+             <name>=<dump> ...\",\n"
+                .to_string(),
+        ),
+    };
+
+    let merge_dispatch = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-dispatch",
+            concat!(
+                "  if (emit_header || emit_inline || \
+                 !tables_target.empty ())\n",
+                "    {\n",
+                "      if (emit_header)\n",
+                "\temit_union_header ();\n",
+                "      else if (emit_inline)\n",
+                "\temit_union_inline_header ();\n",
+                "      else\n",
+                "\temit_target_tables (tables_target);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  if (emit_header || emit_inline || \
+                 !tables_target.empty ()\n",
+                "      || !core_target.empty ())\n",
+                "    {\n",
+                "      if (emit_header)\n",
+                "\temit_union_header ();\n",
+                "      else if (emit_inline)\n",
+                "\temit_union_inline_header ();\n",
+                "      else if (!core_target.empty ())\n",
+                "\temit_core_tables (core_target);\n",
+                "      else\n",
+                "\temit_target_tables (tables_target);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let merge_core_emitter = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-merge-core-emitter",
+            concat!(
+                "  printf (\"  }\\n};\\n\");\n",
+                "  printf (\"\\n#undef MODE_MASK\\n\");\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"  }\\n};\\n\");\n",
+                "  printf (\"\\n#undef MODE_MASK\\n\");\n",
+                "}\n",
+            )
+            .to_string()
+                + include_str!(
+                    "../../templates/gcc/snippets/p08-merge-core-tables.cc"
+                ),
+        ),
+    };
+
+    let s_modes = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-s-modes",
+            concat!(
+                "s-modes: build/genmodes$(build_exeext)\n",
+                "\t$(RUN_GEN) build/genmodes$(build_exeext) \
+                 $(mt_poly_flag) \\\n",
+                "\t  > tmp-modes.cc\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "s-modes: build/genmodes$(build_exeext)\n",
+                "\tif test -n \"$(multi_target_tags)\"; then \\\n",
+                "\t  $(RUN_GEN) build/genmodes-merge$(build_exeext) \
+                 -c \\\n",
+                "\t    $(firstword $(multi_target_tags)) \
+                 $(mt_dump_arguments) \\\n",
+                "\t    > tmp-modes.cc; \\\n",
+                "\t  $(RUN_GEN) build/genmodes$(build_exeext) -a \
+                 $(mt_poly_flag) \\\n",
+                "\t    >> tmp-modes.cc; \\\n",
+                "\telse \\\n",
+                "\t  $(RUN_GEN) build/genmodes$(build_exeext) \
+                 $(mt_poly_flag) \\\n",
+                "\t    > tmp-modes.cc; \\\n",
+                "\tfi\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let includes_union = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-includes-union",
+            "INCLUDES = -I. -I$(@D) -I$(srcdir) -I$(srcdir)/$(@D) \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "INCLUDES = $(if $(multi_target_tags),-I mt-union) \
+                 \\\n",
+                "\t   -I. -I$(@D) -I$(srcdir) -I$(srcdir)/$(@D) \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let generated_files_union = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-generated-files-union",
+            "generated_files += mt-options-pad.h mt-maxima.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "generated_files += mt-options-pad.h mt-maxima.h \\\n",
+                "  mt-union/insn-modes.h mt-union/insn-modes-inline.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let prerequisites_union = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-prerequisites-union",
+            "  $(TM_H) $(TARGET_H) common/common-target.h opts.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  $(TM_H) $(TARGET_H) common/common-target.h opts.h \
+                 \\\n",
+                "  mt-union/insn-modes.h mt-union/insn-modes-inline.h \
+                 \\\n",
+                "  mt-%/insn-modes.dump\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_swap_block = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-makefile-swap-block",
+            concat!(
+                ".PHONY: mt-check-adjust-units\n",
+                "mt-check-adjust-units:\n",
+                "\t@echo \"mt-check-adjust-units: not a multi-target \
+                 build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p08-makefile-union-swap.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let port_recipe = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-port-recipe",
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \\\n",
+                "\t  -I mt-$(patsubst %/,%,$(dir $*)) $(ALL_CPPFLAGS) \
+                 -o $@ \\\n",
+                "\t  $$mt_source\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                 $(mt_host_context_flags) \\\n",
+                "\t  -I mt-$(patsubst %/,%,$(dir $*)) $(ALL_CPPFLAGS) \
+                 -o $@ \\\n",
+                "\t  $$mt_source\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_def_recipe = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-backend-def-recipe",
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) -I mt-$* \
+                 $(ALL_CPPFLAGS) \\\n",
+                "\t  -DMT_BACKEND_PREFIX=mt_$*_ \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                 $(mt_host_context_flags) \\\n",
+                "\t  -I mt-$* $(ALL_CPPFLAGS) \\\n",
+                "\t  -DMT_BACKEND_PREFIX=mt_$*_ \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let adjust_recipe = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-adjust-recipe",
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) -I mt-$* \
+                 $(ALL_CPPFLAGS) \\\n",
+                "\t  -Dinit_adjust_machine_modes=\
+                 mt_$*_init_adjust_machine_modes \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                 $(mt_host_context_flags) \\\n",
+                "\t  -I mt-$* $(ALL_CPPFLAGS) \\\n",
+                "\t  -Dinit_adjust_machine_modes=\
+                 mt_$*_init_adjust_machine_modes \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_flag_variable = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-flag-variable",
+            "static const char *source_file_name = \
+             \"init-opinit.c\";\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static const char *source_file_name = \
+                 \"init-opinit.c\";\n",
+                "\n",
+                "/* True when the generated tables must spell machine \
+                 modes\n",
+                "   symbolically, leaving the numbering to whichever \
+                 compile includes\n",
+                "   the output; a multi-target build compiles it at \
+                 the union\n",
+                "   numbering, not this generator's native one.  */\n",
+                "static bool mt_symbolic_modes;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_flag_parse = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-flag-parse",
+            concat!(
+                "    case 'c':\n",
+                "      source_file_name = &arg[2];\n",
+                "      return true;\n",
+                "    default:\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    case 'c':\n",
+                "      source_file_name = &arg[2];\n",
+                "      return true;\n",
+                "    case '-':\n",
+                "      if (strcmp (arg, \"--mt-symbolic-modes\") \
+                 == 0)\n",
+                "\t{\n",
+                "\t  mt_symbolic_modes = true;\n",
+                "\t  return true;\n",
+                "\t}\n",
+                "      return false;\n",
+                "    default:\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_symbolic_table = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-symbolic-table",
+            concat!(
+                "  fprintf (s_file,\n",
+                "\t   \"static const struct optab_pat \
+                 pats[NUM_OPTAB_PATTERNS] = {\\n\");\n",
+                "  for (i = 0; patterns.iterate (i, &p); ++i)\n",
+                "    fprintf (s_file, \"  { %#08x, CODE_FOR_%s },\\n\", \
+                 p->sort_num, p->name);\n",
+                "  fprintf (s_file, \"};\\n\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  fprintf (s_file,\n",
+                "\t   \"static %sstruct optab_pat \
+                 pats[NUM_OPTAB_PATTERNS] = {\\n\",\n",
+                "\t   mt_symbolic_modes ? \"\" : \"const \");\n",
+                "  for (i = 0; patterns.iterate (i, &p); ++i)\n",
+                "    {\n",
+                "      if (mt_symbolic_modes)\n",
+                "\t/* Spelled so that the numbers land in whatever \
+                 numbering the\n",
+                "\t   compile of the generated source sees.  */\n",
+                "\tfprintf (s_file,\n",
+                "\t\t \"  { (%uU << 20) | (E_%smode << 10) | \
+                 E_%smode, \"\n",
+                "\t\t \"CODE_FOR_%s },\\n\",\n",
+                "\t\t p->op, GET_MODE_NAME (p->m2), \
+                 GET_MODE_NAME (p->m1),\n",
+                "\t\t p->name);\n",
+                "      else\n",
+                "\tfprintf (s_file, \"  { %#08x, CODE_FOR_%s },\\n\", \
+                 p->sort_num,\n",
+                "\t\t p->name);\n",
+                "    }\n",
+                "  fprintf (s_file, \"};\\n\\n\");\n",
+                "\n",
+                "  /* The order above is the generator's native one; \
+                 no single order\n",
+                "     holds in every enabled target's numbering, so a \
+                 symbolic table\n",
+                "     sorts itself on first use.  */\n",
+                "  if (mt_symbolic_modes)\n",
+                "    fprintf (s_file,\n",
+                "\t     \"STATIC_ASSERT (NUM_MACHINE_MODES <= \
+                 0x3ff);\\n\\n\"\n",
+                "\t     \"static int\\n\"\n",
+                "\t     \"optab_pat_compare (const void *first_pat, \
+                 \"\n",
+                "\t     \"const void *second_pat)\\n\"\n",
+                "\t     \"{\\n\"\n",
+                "\t     \"  unsigned first = ((const struct \
+                 optab_pat *) \"\n",
+                "\t     \"first_pat)->scode;\\n\"\n",
+                "\t     \"  unsigned second = ((const struct \
+                 optab_pat *) \"\n",
+                "\t     \"second_pat)->scode;\\n\"\n",
+                "\t     \"  return first < second ? -1 : first > \
+                 second;\\n\"\n",
+                "\t     \"}\\n\\n\"\n",
+                "\t     \"static void\\n\"\n",
+                "\t     \"sort_optab_pats (void)\\n\"\n",
+                "\t     \"{\\n\"\n",
+                "\t     \"  static bool sorted;\\n\"\n",
+                "\t     \"  if (sorted)\\n\"\n",
+                "\t     \"    return;\\n\"\n",
+                "\t     \"  qsort (pats, NUM_OPTAB_PATTERNS, \
+                 sizeof (pats[0]),\\n\"\n",
+                "\t     \"\\t optab_pat_compare);\\n\"\n",
+                "\t     \"  sorted = true;\\n\"\n",
+                "\t     \"}\\n\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_sort_split = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-sort-split",
+            concat!(
+                "      fprintf (s_file, \"void\\ninit_all_optabs \"\n",
+                "\t       \"(struct target_optabs *optabs)\\n{\\n\");\n",
+                "      for (i = 0; i < num_init_functions; ++i)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      fprintf (s_file, \"void\\ninit_all_optabs \"\n",
+                "\t       \"(struct target_optabs *optabs)\\n{\\n\");\n",
+                "      if (mt_symbolic_modes)\n",
+                "\tfprintf (s_file, \"  sort_optab_pats ();\\n\");\n",
+                "      for (i = 0; i < num_init_functions; ++i)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_sort_single = Edit::Anchored {
+        file: "gcc/genopinit.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-sort-single",
+            concat!(
+                "      fprintf (s_file, \"void\\ninit_all_optabs \"\n",
+                "\t       \"(struct target_optabs *optabs)\\n{\\n\");\n",
+                "      fprintf (s_file, \"  bool *ena = \
+                 optabs->pat_enable;\\n\");\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      fprintf (s_file, \"void\\ninit_all_optabs \"\n",
+                "\t       \"(struct target_optabs *optabs)\\n{\\n\");\n",
+                "      if (mt_symbolic_modes)\n",
+                "\tfprintf (s_file, \"  sort_optab_pats ();\\n\");\n",
+                "      fprintf (s_file, \"  bool *ena = \
+                 optabs->pat_enable;\\n\");\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_primary_recipe = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-primary-recipe",
+            concat!(
+                "\t$(RUN_GEN) build/genopinit$(build_exeext) \
+                 $(md_file) \\\n",
+                "\t  insn-conditions.md -htmp-opinit.h \
+                 -ctmp-opinit.cc\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/genopinit$(build_exeext) \
+                 $(md_file) \\\n",
+                "\t  insn-conditions.md \
+                 $(if $(multi_target_tags),--mt-symbolic-modes) \\\n",
+                "\t  -htmp-opinit.h -ctmp-opinit.cc\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let opinit_tag_recipe = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c7-opinit-tag-recipe",
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genopinit$(build_exeext) \
+                 \\\n",
+                "\t  --mt-prefix=mt_$*_ $(srcdir)/common.md \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/mt-$*/genopinit$(build_exeext) \
+                 \\\n",
+                "\t  --mt-prefix=mt_$*_ --mt-symbolic-modes \
+                 $(srcdir)/common.md \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let mode_present_predicate = Edit::Anchored {
+        file: "gcc/machmode.h".into(),
+        anchor: Anchor::once(
+            "p08c7-mode-present-predicate",
+            concat!(
+                "  return mode_to_bytes (mode).coeffs[0];\n",
+                "}\n",
+                "#endif\n",
+                "\n",
+                "/* Get the size in bits of an object of mode \
+                 MODE.  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  return mode_to_bytes (mode).coeffs[0];\n",
+                "}\n",
+                "#endif\n",
+                "\n",
+                "/* Return true if the active target has MODE.  In a \
+                 multi-target\n",
+                "   build the mode enumeration spans every enabled \
+                 target's modes,\n",
+                "   and every table answers zero for the rows the \
+                 active target\n",
+                "   lacks.  */\n",
+                "\n",
+                "inline bool\n",
+                "mode_present_p (machine_mode mode ATTRIBUTE_UNUSED)\n",
+                "{\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  return (mode == VOIDmode || mode == BLKmode\n",
+                "\t  || maybe_ne (GET_MODE_SIZE (mode), 0U));\n",
+                "#else\n",
+                "  return true;\n",
+                "#endif\n",
+                "}\n",
+                "\n",
+                "/* Get the size in bits of an object of mode \
+                 MODE.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let selftest_scalar_present = Edit::Anchored {
+        file: "gcc/simplify-rtx.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-selftest-scalar-present",
+            concat!(
+                "      machine_mode mode = (machine_mode) i;\n",
+                "      if (SCALAR_INT_MODE_P (mode) && mode != \
+                 BImode)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      machine_mode mode = (machine_mode) i;\n",
+                "      if (!mode_present_p (mode))\n",
+                "\tcontinue;\n",
+                "      if (SCALAR_INT_MODE_P (mode) && mode != \
+                 BImode)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let selftest_subreg_present = Edit::Anchored {
+        file: "gcc/simplify-rtx.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-selftest-subreg-present",
+            concat!(
+                "      machine_mode outer_mode = (machine_mode) \
+                 modei;\n",
+                "      if (!VECTOR_MODE_P (outer_mode))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      machine_mode outer_mode = (machine_mode) \
+                 modei;\n",
+                "      if (!mode_present_p (outer_mode) || \
+                 !VECTOR_MODE_P (outer_mode))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let selftest_vector_present = Edit::Anchored {
+        file: "gcc/simplify-rtx.cc".into(),
+        anchor: Anchor::once(
+            "p08c7-selftest-vector-present",
+            concat!(
+                "      machine_mode mode = (machine_mode) i;\n",
+                "      if (VECTOR_MODE_P (mode))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      machine_mode mode = (machine_mode) i;\n",
+                "      if (mode_present_p (mode) && VECTOR_MODE_P \
+                 (mode))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let mut edits: Vec<Edit> = Vec::new();
+    let needle_absent = "\t  if (!record.present)\n\t    continue;\n";
+    let replace_absent = concat!(
+        "\t  if (!record.present)\n",
+        "\t    {\n",
+        "\t      /* Absent reads zero from the active target's \
+         table; a\n",
+        "\t\t constant would lie for it.  */\n",
+        "\t      can_inline = false;\n",
+        "\t      continue;\n",
+        "\t    }\n",
+    );
+    for step in 0..5 {
+        edits.push(Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::nth(
+                "p08c7-inline-absent",
+                needle_absent,
+                4 - step,
+                5 - step,
+            ),
+            operation: Operation::Replace(replace_absent.to_string()),
+        });
+    }
+    edits.extend(vec![
+        merge_coeffs_vector,
+        merge_coeffs_read,
+        merge_header_native,
+        merge_core_target_decl,
+        merge_core_arm,
+        merge_usage,
+        merge_dispatch,
+        merge_core_emitter,
+        s_modes,
+        includes_union,
+        generated_files_union,
+        prerequisites_union,
+        add_swap_block,
+        port_recipe,
+        backend_def_recipe,
+        adjust_recipe,
+        opinit_flag_variable,
+        opinit_flag_parse,
+        opinit_symbolic_table,
+        opinit_sort_split,
+        opinit_sort_single,
+        opinit_primary_recipe,
+        opinit_tag_recipe,
+        mode_present_predicate,
+        selftest_scalar_present,
+        selftest_subreg_present,
+        selftest_vector_present,
+    ]);
+
+    let needle_single = "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) -I \
+                         mt-$* $(ALL_CPPFLAGS) \\\n\t  -o $@ $<\n";
+    let replace_single = "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                          $(mt_host_context_flags) \\\n\t  -I mt-$* \
+                          $(ALL_CPPFLAGS) -o $@ $<\n";
+    // Each replacement removes one occurrence, so aim at the last
+    // remaining one each time.
+    for step in 0..10 {
+        edits.push(Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::nth(
+                "p08c7-single-stem-recipes",
+                needle_single,
+                9 - step,
+                10 - step,
+            ),
+            operation: Operation::Replace(replace_single.to_string()),
+        });
+    }
+
+    let needle_two = "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \\\n\t  \
+                      -I mt-$(patsubst %/,%,$(dir $*)) \
+                      $(ALL_CPPFLAGS) -o $@ $<\n";
+    let replace_two = "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                       $(mt_host_context_flags) \\\n\t  -I \
+                       mt-$(patsubst %/,%,$(dir $*)) $(ALL_CPPFLAGS) \
+                       -o $@ $<\n";
+    for step in 0..3 {
+        edits.push(Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::nth(
+                "p08c7-two-stem-recipes",
+                needle_two,
+                2 - step,
+                3 - step,
+            ),
+            operation: Operation::Replace(replace_two.to_string()),
+        });
+    }
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("INCLUDES"),
+                "Host compiles read the union staging headers first \
+                 in multi-target builds; build programs keep the \
+                 native ones.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-modes"),
+                "In multi-target builds, take insn-modes.cc from \
+                 genmodes-merge, with the primary's own adjustments \
+                 appended.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-opinit"),
+                "Pass --mt-symbolic-modes in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/s-opinit"),
+                "Pass --mt-symbolic-modes.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("generated_files"),
+                "Add the union staging headers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_host_context_flags"),
+                "New variable; every per-target host compile shadows \
+                 the native mode headers with the union staging \
+                 copies and predefines its native poly_int count.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_target_code_prerequisites"),
+                "Add the union headers and the native dump.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_union_inline_header"),
+                "Never inline a mode any target lacks; the absent \
+                 read zero from the active table.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("target_poly_coeffs"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_union_header"),
+                "Default MT_NATIVE_POLY_COEFFS to the primary's.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_core_table, emit_core_tables"),
+                "New functions.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("main"),
+                "Handle -c.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("mt_symbolic_modes"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("handle_arg"),
+                "Parse --mt-symbolic-modes.",
+            ),
+            LogEntry::new(
+                "gcc/genopinit.cc",
+                Some("main"),
+                "Under it, spell each pattern's modes by name and \
+                 emit a lookup table that sorts itself on first use.",
+            ),
+            LogEntry::new(
+                "gcc/machmode.h",
+                Some("mode_present_p"),
+                "New predicate.",
+            ),
+            LogEntry::new(
+                "gcc/simplify-rtx.cc",
+                Some("test_scalar_ops, test_vector_subregs_modes, \
+                      test_vector_ops"),
+                "Skip modes the active target lacks.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/7-union-numbering".into(),
+        title: "Compile multi-target host code at the union mode \
+                numbering"
+            .into(),
+        body: vec![
+            "A machine mode crosses every boundary in the compiler \
+             as a bare enumerator, so host code and every target's \
+             own units must agree on the numbering; until now core \
+             compiled at the primary's native numbering while each \
+             blob compiled at its own. The union numbering — every \
+             enabled target's modes, merged by name — becomes the one \
+             host numbering: host compiles read the union staging \
+             headers ahead of the build directory, the shared \
+             insn-modes.cc comes from genmodes-merge — every table \
+             union-sized with the primary's values, mutable \
+             throughout, the primary's own symbolic adjustments \
+             appended from its genmodes — and every per-target host \
+             unit shadows its native mode headers the same way. The \
+             native headers keep serving the build programs of the \
+             primary and of every target alike, whose generated \
+             output is symbolic and lands in whatever numbering its \
+             compile sees."
+                .to_string(),
+            "One generator baked the numbering into its output all \
+             the same: genopinit packs two mode numbers into each \
+             entry of its pre-sorted optab lookup table, so a table \
+             generated at one numbering answers every probe made at \
+             another with CODE_FOR_nothing. Under the new \
+             --mt-symbolic-modes flag it spells the modes by name \
+             instead and the compiled table sorts itself on first \
+             use, since the generation-time order holds in one \
+             numbering only."
+                .to_string(),
+            "The RTL selftests walk the mode enumeration by raw \
+             index and would exercise rows the active target lacks, \
+             whose tables all answer zero; the new mode_present_p \
+             predicate — constant true in a single-target build — \
+             lets them skip those rows."
+                .to_string(),
+            "The native poly_int count that gates the fixed-size \
+             mode view and the checked conversions used to arrive \
+             through the native headers; the union header cannot \
+             carry a per-includer value, so it defaults to the \
+             primary's and each per-target compile predefines its \
+             own, read from the target's mode dump. Single-target \
+             builds take none of these paths and are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "dot, space, space, end of comment".into(),
+            "there should be no space before a left square bracket"
+                .into(),
+        ],
     }
 }
