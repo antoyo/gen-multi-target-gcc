@@ -24,6 +24,7 @@ impl Phase for Activation {
             descriptor_surface_commit(),
             selection_commit(),
             option_tables_commit(),
+            targetm_commit(),
         ])
     }
 }
@@ -611,6 +612,28 @@ fn option_tables_commit() -> CommitPlan {
         ),
     };
 
+    let descriptor_own_tables = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c3-descriptor-own-tables",
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"opts.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "/* The descriptor binds one target's own tables by \
+                 their real\n",
+                "   names; see opts.h.  */\n",
+                "#define MT_OWN_OPTION_TABLES 1\n",
+                "#include \"opts.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let registry_own_tables = Edit::Anchored {
         file: "gcc/target-registry.cc".into(),
         anchor: Anchor::once(
@@ -687,6 +710,7 @@ fn option_tables_commit() -> CommitPlan {
             opts_call_site,
             c_opts_call_site,
             c_opts_init_call_site,
+            descriptor_own_tables,
             registry_own_tables,
             registry_install,
             registry_use_install,
@@ -715,6 +739,11 @@ fn option_tables_commit() -> CommitPlan {
                 "Declare the active target's option machinery and \
                  route the shared names through it in multi-target \
                  builds.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "The descriptor is a table owner.",
             ),
             LogEntry::new(
                 "gcc/target-registry.cc",
@@ -773,5 +802,451 @@ fn option_tables_commit() -> CommitPlan {
         style_allowances: vec![
             "dot, space, space, end of comment".into(),
         ],
+    }
+}
+
+/// Commit 4: the hook vectors become switchable. target.h routes host
+/// code's targetm through an active-backend pointer in multi-target
+/// builds; target-def.h names the primary's vector mt_targetm at its
+/// defining unit; the common vector pair mirrors both moves; and the
+/// descriptors bind the real vector objects on every path, never the
+/// switchable pointer. Secondary contexts are marked by a new
+/// MT_TARGETM_RENAMED define in their tm.h.
+fn targetm_commit() -> CommitPlan {
+    let target_header = Edit::Anchored {
+        file: "gcc/target.h".into(),
+        anchor: Anchor::once(
+            "p08c4-target-header",
+            "extern struct gcc_target targetm;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern struct gcc_target targetm;\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET && !defined (targetm)\n",
+                "/* Host code addresses the active backend's hook \
+                 vector; activation\n",
+                "   repoints this.  Code compiled in a secondary \
+                 target's context\n",
+                "   carries its own rename of the token, and the \
+                 primary port's\n",
+                "   defining unit redirects it through \
+                 target-def.h.  */\n",
+                "extern struct gcc_target *mt_targetm_pnt;\n",
+                "#define targetm (*mt_targetm_pnt)\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let target_def_redirect = Edit::Anchored {
+        file: "gcc/target-def.h".into(),
+        anchor: Anchor::once(
+            "p08c4-target-def-redirect",
+            "#include \"insn-target-def.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"insn-target-def.h\"\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (MT_TARGETM_RENAMED)\n",
+                "/* The port's unchanged definition below this header \
+                 becomes the\n",
+                "   primary vector's real name; host code reaches it \
+                 through the\n",
+                "   active-backend pointer.  A secondary target's \
+                 context carries\n",
+                "   its own rename instead.  */\n",
+                "#undef targetm\n",
+                "#define targetm mt_targetm\n",
+                "extern struct gcc_target targetm;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let common_target_header = Edit::Anchored {
+        file: "gcc/common/common-target.h".into(),
+        anchor: Anchor::once(
+            "p08c4-common-target-header",
+            "extern struct gcc_targetm_common targetm_common;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern struct gcc_targetm_common targetm_common;\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (targetm_common)\n",
+                "/* As with targetm: host code addresses the active \
+                 backend's\n",
+                "   common vector through a pointer activation \
+                 repoints.  */\n",
+                "extern const struct gcc_targetm_common \
+                 *mt_targetm_common_pnt;\n",
+                "#define targetm_common (*mt_targetm_common_pnt)\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let common_target_def_redirect = Edit::Anchored {
+        file: "gcc/common/common-target-def.h".into(),
+        anchor: Anchor::once(
+            "p08c4-common-target-def-redirect",
+            "#include \"common/common-targhooks.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"common/common-targhooks.h\"\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (MT_TARGETM_RENAMED)\n",
+                "#undef targetm_common\n",
+                "#define targetm_common mt_targetm_common\n",
+                "extern struct gcc_targetm_common targetm_common;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_renamed_marker = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c4-tm-renamed-marker",
+            concat!(
+                "\t    mt_rename_defines=\"$$mt_rename_defines \\\n",
+                "\t      $$mt_name=mt_$*_$$mt_name\"; \\\n",
+                "\t  done; \\\n",
+                "\tfi; \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t    mt_rename_defines=\"$$mt_rename_defines \\\n",
+                "\t      $$mt_name=mt_$*_$$mt_name\"; \\\n",
+                "\t  done; \\\n",
+                "\t  mt_rename_defines=\"$$mt_rename_defines \
+                 MT_TARGETM_RENAMED=1\"; \\\n",
+                "\tfi; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_header_makefile_dep = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c4-tm-header-makefile-dep",
+            concat!(
+                "$(multi_target_tags:%=mt-%/cs-tm.h): mt-%/cs-tm.h: \
+                 mt-config-%.sh \\\n",
+                "  $(srcdir)/mkconfig.sh mt-%/stamp-directory\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(multi_target_tags:%=mt-%/cs-tm.h): mt-%/cs-tm.h: \
+                 mt-config-%.sh \\\n",
+                "  $(srcdir)/mkconfig.sh mt-%/stamp-directory \
+                 Makefile\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let target_code_shared_headers = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c4-target-code-shared-headers",
+            concat!(
+                "  mt-%/insn-modes.h mt-%/insn-modes-inline.h \
+                 mt-maxima.h \\\n",
+                "  $(TM_H)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt-%/insn-modes.h mt-%/insn-modes-inline.h \
+                 mt-maxima.h \\\n",
+                "  $(TM_H) $(TARGET_H) common/common-target.h opts.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_pointer = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-registry-pointer",
+            concat!(
+                "const struct target_backend *this_target_backend\n",
+                "  = &default_target_backend;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "const struct target_backend *this_target_backend\n",
+                "  = &default_target_backend;\n",
+                "\n",
+                "/* Host code reaches the active hook vector here; \
+                 see target.h.\n",
+                "   The primary's vector carries the name \
+                 target-def.h gives it.  */\n",
+                "extern struct gcc_target mt_targetm;\n",
+                "struct gcc_target *mt_targetm_pnt = &mt_targetm;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_install_vectors = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-registry-install-vectors",
+            concat!(
+                "  this_target_backend = backend;\n",
+                "\n",
+                "  mt_active_cl_options = backend->x_cl_options;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  this_target_backend = backend;\n",
+                "\n",
+                "  mt_targetm_pnt = backend->target_vector;\n",
+                "  mt_targetm_common_pnt = backend->x_targetm_common;\n",
+                "\n",
+                "  mt_active_cl_options = backend->x_cl_options;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_common_include = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-registry-common-include",
+            concat!(
+                "#define MT_OWN_OPTION_TABLES 1\n",
+                "#include \"opts.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#define MT_OWN_OPTION_TABLES 1\n",
+                "#include \"opts.h\"\n",
+                "#include \"common/common-target.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let optc_common_pointer = Edit::Anchored {
+        file: "gcc/optc-gen.awk".into(),
+        anchor: Anchor::once(
+            "p08c4-optc-common-pointer",
+            concat!(
+                "\tprint \"void (*mt_active_init_global_opts_from_cpp)\"\n",
+                "\tprint \"  (struct gcc_options *, const struct \
+                 cpp_options *)\"\n",
+                "\tprint \"  = init_global_opts_from_cpp;\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tprint \"void (*mt_active_init_global_opts_from_cpp)\"\n",
+                "\tprint \"  (struct gcc_options *, const struct \
+                 cpp_options *)\"\n",
+                "\tprint \"  = init_global_opts_from_cpp;\"\n",
+                "\tprint \"extern struct gcc_targetm_common \
+                 mt_targetm_common;\"\n",
+                "\tprint \"const struct gcc_targetm_common \
+                 *mt_targetm_common_pnt\"\n",
+                "\tprint \"  = &mt_targetm_common;\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_vector_refs = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-descriptor-vector-refs",
+            concat!(
+                "/* The per-target mode tables of a multi-target \
+                 build; a single-target\n",
+                "   build has no use for them.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p08-descriptor-vector-refs.cc"
+            )
+            .to_string()
+                + "\n",
+        ),
+    };
+
+    let descriptor_bind_targetm = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-descriptor-bind-targetm",
+            concat!(
+                "  MT_BACKEND_TRIPLE,\n",
+                "  &targetm,\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  MT_BACKEND_TRIPLE,\n",
+                "  MT_TARGETM_REF,\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_bind_common = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c4-descriptor-bind-common",
+            concat!(
+                "  /* The tm.h renames route targetm_common to the \
+                 target's own vector\n",
+                "     in a multi-target build, exactly as they route \
+                 targetm above.  */\n",
+                "  &targetm_common,\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            "  MT_TARGETM_COMMON_REF,\n".to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            target_header,
+            target_def_redirect,
+            common_target_header,
+            common_target_def_redirect,
+            tm_renamed_marker,
+            tm_header_makefile_dep,
+            target_code_shared_headers,
+            registry_pointer,
+            registry_install_vectors,
+            registry_common_include,
+            optc_common_pointer,
+            descriptor_vector_refs,
+            descriptor_bind_targetm,
+            descriptor_bind_common,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Mark a secondary target's context with \
+                 MT_TARGETM_RENAMED.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_target_code_prerequisites"),
+                "Add the routed shared headers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Depend on Makefile, exactly as the build's own \
+                 cs-tm.h does; the recipe carries configuration.",
+            ),
+            LogEntry::new(
+                "gcc/common/common-target-def.h",
+                None,
+                "Name the primary's common vector mt_targetm_common \
+                 at its defining unit in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/common/common-target.h",
+                None,
+                "Route host references through the active backend's \
+                 common vector pointer.",
+            ),
+            LogEntry::new(
+                "gcc/optc-gen.awk",
+                None,
+                "Define the common vector pointer at the primary's, \
+                 for every program that links the shared tables.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Bind the real vector objects on every path, never \
+                 the switchable pointers.",
+            ),
+            LogEntry::new(
+                "gcc/target-def.h",
+                None,
+                "Name the primary's vector mt_targetm at its defining \
+                 unit in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_targetm_pnt"),
+                "New pointer, at the primary's vector.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("install_target_backend"),
+                "Install both vectors.",
+            ),
+            LogEntry::new(
+                "gcc/target.h",
+                None,
+                "Route host references through the active backend's \
+                 hook vector pointer.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/4-hook-vectors".into(),
+        title: "Make the hook vectors switchable".into(),
+        body: vec![
+            "Host code names targetm everywhere, and a multi-target \
+             compiler must hand every one of those references to the \
+             active backend. In multi-target builds target.h now \
+             routes the token through an active-backend pointer, with \
+             two deliberate exceptions marked by their own defines: a \
+             secondary target's translation units, whose tm.h renamed \
+             the token to the target's own vector — their references \
+             stay direct, port code always addresses its own backend \
+             — and the primary port's defining unit, where \
+             target-def.h renames the vector itself to mt_targetm, so \
+             the port's unchanged definition becomes the object the \
+             pointer starts at. Ports that mutate their vector at run \
+             time keep working: every route ends at the same live \
+             object. The common vector pair mirrors both moves, with \
+             its starting pointer defined next to the option-table \
+             pointers in the shared options.cc, since the driver \
+             reads targetm_common but links no registry."
+                .to_string(),
+            "The descriptors bind the real vector objects on every \
+             path — a secondary's through its own renames, the \
+             primary's under its target-def.h names — never the \
+             switchable pointers, whose static initialization order \
+             a descriptor must not depend on. Activation now installs \
+             both vectors alongside the option machinery; the \
+             degenerate primary selection keeps reproducing the \
+             uninstalled behavior exactly, and single-target builds \
+             compile every one of these paths away."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
