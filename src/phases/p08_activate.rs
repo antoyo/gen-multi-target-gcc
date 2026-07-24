@@ -25,6 +25,7 @@ impl Phase for Activation {
             selection_commit(),
             option_tables_commit(),
             targetm_commit(),
+            adjust_units_commit(),
         ])
     }
 }
@@ -1248,5 +1249,325 @@ fn targetm_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 5: each backend carries its runtime mode adjustments.
+/// genmodes -a emits only the adjustment functions — symbolic over
+/// the mode names, so the output compiles at whatever numbering the
+/// including context defines — and each blob compiles its own copy
+/// under its own prefix; the descriptor binds it for activation to
+/// run after installing the mode value tables.
+fn adjust_units_commit() -> CommitPlan {
+    let genmodes_flag_variable = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-genmodes-flag-variable",
+            concat!(
+                "  bool gen_header = false, gen_inlines = false, \
+                 gen_min = false;\n",
+                "  bool gen_dump = false;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  bool gen_header = false, gen_inlines = false, \
+                 gen_min = false;\n",
+                "  bool gen_dump = false, gen_adjust = false;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_flag_parse = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-genmodes-flag-parse",
+            concat!(
+                "    else if (!strcmp (argv[i], \"-X\"))\n",
+                "      gen_dump = true;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    else if (!strcmp (argv[i], \"-X\"))\n",
+                "      gen_dump = true;\n",
+                "    else if (!strcmp (argv[i], \"-a\"))\n",
+                "      gen_adjust = true;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_usage = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-genmodes-usage",
+            "\terror (\"usage: %s [-h|-i|-m|-X] \
+             [--mt-poly-coeffs=<n>] > file\",\n",
+        ),
+        operation: Operation::Replace(
+            "\terror (\"usage: %s [-h|-i|-m|-X|-a] \
+             [--mt-poly-coeffs=<n>] > file\",\n"
+                .to_string(),
+        ),
+    };
+
+    let genmodes_emitter = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-genmodes-emitter",
+            concat!(
+                "  emit_mode_adjustments ();\n",
+                "  emit_mode_ibit ();\n",
+                "  emit_mode_fbit ();\n",
+                "  emit_mode_int_n ();\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  emit_mode_adjustments ();\n",
+                "  emit_mode_ibit ();\n",
+                "  emit_mode_fbit ();\n",
+                "  emit_mode_int_n ();\n",
+                "}\n",
+                "\n",
+                "/* Emit only the runtime adjustments, for a \
+                 multi-target build: each\n",
+                "   backend compiles its own target's adjustments — \
+                 symbolic over the\n",
+                "   mode names, so any numbering that defines the \
+                 names fits — into\n",
+                "   its blob under its own prefix.  */\n",
+                "\n",
+                "static void\n",
+                "emit_insn_modes_adjust_c (void)\n",
+                "{\n",
+                "  emit_insn_modes_c_header ();\n",
+                "  emit_mode_adjustments ();\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let genmodes_dispatch = Edit::Anchored {
+        file: "gcc/genmodes.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-genmodes-dispatch",
+            concat!(
+                "  else if (gen_dump)\n",
+                "    emit_mode_dump ();\n",
+                "  else\n",
+                "    emit_insn_modes_c ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  else if (gen_dump)\n",
+                "    emit_mode_dump ();\n",
+                "  else if (gen_adjust)\n",
+                "    emit_insn_modes_adjust_c ();\n",
+                "  else\n",
+                "    emit_insn_modes_c ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let add_adjust_rules = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c5-makefile-adjust-units",
+            concat!(
+                ".PHONY: mt-check-poly-coeffs\n",
+                "mt-check-poly-coeffs:\n",
+                "\t@echo \"mt-check-poly-coeffs: not a multi-target \
+                 build\"\n",
+                "\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p08-makefile-adjust-units.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_objects_adjust = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c5-backend-objects-adjust",
+            "\tmt-$(mt_tag)/insn-modes-data.o \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tmt-$(mt_tag)/insn-modes-data.o \\\n",
+                "\tmt-$(mt_tag)/insn-modes-adjust.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c5-backend-field",
+            concat!(
+                "  /* The target's machine mode value tables at the \
+                 union\n",
+                "     numbering (mode-tables.h); null outside \
+                 multi-target\n",
+                "     builds.  */\n",
+                "  const struct mode_tables *mode_tables;\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* The target's machine mode value tables at the \
+                 union\n",
+                "     numbering (mode-tables.h); null outside \
+                 multi-target\n",
+                "     builds.  */\n",
+                "  const struct mode_tables *mode_tables;\n",
+                "\n",
+                "  /* The target's runtime mode adjustments \
+                 (insn-modes.cc, or the\n",
+                "     per-target adjust unit of a multi-target \
+                 build); activation\n",
+                "     runs it after installing the value tables.  */\n",
+                "  void (*init_adjust_machine_modes) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_extern = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-descriptor-extern",
+            concat!(
+                "extern void MT_RENAMED (cl_target_option_stream_in)\n",
+                "  (struct data_in *, struct bitpack_d *, struct \
+                 cl_target_option *);\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern void MT_RENAMED (cl_target_option_stream_in)\n",
+                "  (struct data_in *, struct bitpack_d *, struct \
+                 cl_target_option *);\n",
+                "extern void MT_RENAMED (init_adjust_machine_modes) \
+                 (void);\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_bind = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c5-descriptor-bind",
+            concat!("  MT_BACKEND_MODE_TABLES_REF\n", "};\n"),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  MT_BACKEND_MODE_TABLES_REF,\n",
+                "  MT_RENAMED (init_adjust_machine_modes)\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            genmodes_flag_variable,
+            genmodes_flag_parse,
+            genmodes_usage,
+            genmodes_emitter,
+            genmodes_dispatch,
+            add_adjust_rules,
+            backend_objects_adjust,
+            backend_field,
+            descriptor_extern,
+            descriptor_bind,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-check-adjust-units"),
+                "New target; emit and compile each enabled target's \
+                 adjustments into its blob under its prefix.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_backend_objects"),
+                "Link them.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("emit_insn_modes_adjust_c"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes.cc",
+                Some("main"),
+                "Handle -a.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the adjustments entry point.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Bind it.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/5-adjust-units".into(),
+        title: "Give each backend its runtime mode adjustments".into(),
+        body: vec![
+            "The mode value tables a backend descriptor carries are \
+             snapshots; the runtime adjustments — x86's long double \
+             narrowing under -m96bit-long-double, the float formats \
+             several targets pick per option — are code, emitted by \
+             genmodes into insn-modes.cc and today compiled for the \
+             configured target alone. genmodes now emits them on \
+             their own under -a, and each enabled target compiles \
+             its own copy into its blob, renamed by its prefix, with \
+             the descriptor binding the entry point; activation runs \
+             it after installing the target's value tables, exactly \
+             where the single-target build runs its own at \
+             initialization."
+                .to_string(),
+            "The emission is deliberately symbolic — every table \
+             reference spells the mode's name — so the same output \
+             compiles today against the target's native numbering \
+             and, when core compilation moves to the union \
+             numbering, against that too, without regeneration. The \
+             adjustments read the target's own option variables and \
+             macros, so the unit compiles in the target's tm \
+             context like the rest of the blob."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "there should be no space before a left square bracket"
+                .into(),
+        ],
     }
 }
