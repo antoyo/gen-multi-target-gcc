@@ -30,6 +30,7 @@ impl Phase for Activation {
             union_swap_commit(),
             install_surface_commit(),
             register_constants_commit(),
+            register_tables_commit(),
         ])
     }
 }
@@ -4620,6 +4621,615 @@ fn register_constants_commit() -> CommitPlan {
             "there should be exactly one space between function \
              name and parenthesis"
                 .into(),
+        ],
+    }
+}
+
+/// Commit 10: each backend carries its register information — the
+/// initializer tables reginfo.cc read from the primary's macros, plus
+/// REGNO_REG_CLASS — captured per target by a new unit compiled in
+/// the target's own header context, and installed at activation.
+fn register_tables_commit() -> CommitPlan {
+    let header = Edit::NewFile {
+        path: "gcc/register-tables.h".into(),
+        contents: include_str!("../../templates/gcc/register-tables.h")
+            .to_string(),
+    };
+    let unit = Edit::NewFile {
+        path: "gcc/target-register-tables.cc".into(),
+        contents: include_str!(
+            "../../templates/gcc/target-register-tables.cc"
+        )
+        .to_string(),
+    };
+
+    let objects_entry = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c10-objects",
+            "  target-backend-def.o \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  target-backend-def.o \\\n",
+                "  target-register-tables.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_link = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c10-backend-link",
+            "\ttarget-backend-def.o $(mt_backend_objects) \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\ttarget-backend-def.o target-register-tables.o \\\n",
+                "\t$(mt_backend_objects) \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let blob_entry = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c10-blob-object",
+            "\tmt-$(mt_tag)/insn-modes-adjust.o \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tmt-$(mt_tag)/insn-modes-adjust.o \\\n",
+                "\tmt-$(mt_tag)/target-register-tables.o \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let unit_rule = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c10-unit-rule",
+            "\t  -Dadjust_mode_mask=mt_$*_adjust_mode_mask -o $@ $<\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  -Dadjust_mode_mask=mt_$*_adjust_mode_mask -o $@ \
+                 $<\n",
+                "\n",
+                "$(multi_target_tags:%=mt-%/target-register-tables.o):\
+                 \\\n",
+                "  mt-%/target-register-tables.o: \
+                 $(srcdir)/target-register-tables.cc \\\n",
+                "  $(srcdir)/register-tables.h $(CONFIG_H) \
+                 tree-check.h all-tree.def \\\n",
+                "  gtype-desc.h genrtl.h \
+                 $(mt_target_code_headers_all)\n",
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                 $(mt_host_context_flags) \\\n",
+                "\t  -I mt-$* $(ALL_CPPFLAGS) \\\n",
+                "\t  -Dtarget_register_tables=\
+                 mt_$*_target_register_tables \\\n",
+                "\t  -Dtarget_regno_reg_class=\
+                 mt_$*_target_regno_reg_class \\\n",
+                "\t  -o $@ $<\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c10-backend-field",
+            concat!(
+                "  const struct ggc_root_tab *const *gt_ggc_roots;\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  const struct ggc_root_tab *const *gt_ggc_roots;\n",
+                "\n",
+                "  /* The target's register information \
+                 (target-register-tables.cc),\n",
+                "     read from its macros inside its own header \
+                 context.  */\n",
+                "  const struct mt_register_tables \
+                 *register_tables;\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_forward = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c10-backend-forward",
+            "struct ggc_root_tab;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "struct ggc_root_tab;\n",
+                "struct mt_register_tables;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_extern = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-descriptor-extern",
+            concat!(
+                "# define MT_BACKEND_GT_ROOTS_REF NULL\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# define MT_BACKEND_GT_ROOTS_REF NULL\n",
+                "#endif\n",
+                "\n",
+                "/* The target's register information \
+                 (target-register-tables.cc).  */\n",
+                "extern const struct mt_register_tables\n",
+                "  MT_RENAMED (target_register_tables);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_bind = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-descriptor-bind",
+            concat!(
+                "  MT_BACKEND_GT_ROOTS_REF\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  MT_BACKEND_GT_ROOTS_REF,\n",
+                "  &MT_RENAMED (target_register_tables)\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-descriptor-include",
+            "#include \"ggc.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"ggc.h\"\n",
+                "#include \"register-tables.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_regno_class = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c10-defaults-regno-class",
+            concat!(
+                "#undef N_REG_CLASSES\n",
+                "#define N_REG_CLASSES mt_n_reg_classes\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef N_REG_CLASSES\n",
+                "#define N_REG_CLASSES mt_n_reg_classes\n",
+                "extern int (*mt_regno_reg_class) (unsigned int);\n",
+                "#undef REGNO_REG_CLASS\n",
+                "#define REGNO_REG_CLASS(REGNO) \\\n",
+                "  ((enum reg_class) mt_regno_reg_class (REGNO))\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_includes = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-registry-includes",
+            "#include \"mode-tables.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"mode-tables.h\"\n",
+                "#include \"register-tables.h\"\n",
+                "#include \"rtl.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_seed = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-registry-seed",
+            concat!(
+                "unsigned int mt_first_pseudo_register = \
+                 FIRST_PSEUDO_REGISTER;\n",
+                "int mt_n_reg_classes = N_REG_CLASSES;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "unsigned int mt_first_pseudo_register = \
+                 FIRST_PSEUDO_REGISTER;\n",
+                "int mt_n_reg_classes = N_REG_CLASSES;\n",
+                "\n",
+                "/* REGNO_REG_CLASS for host code; see defaults.h.  \
+                 The seed is the\n",
+                "   primary's own copy.  */\n",
+                "extern int target_regno_reg_class (unsigned int);\n",
+                "int (*mt_regno_reg_class) (unsigned int) = \
+                 target_regno_reg_class;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-registry-install",
+            concat!(
+                "\tggc_register_root_tab (*table);\n",
+                "    }\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tggc_register_root_tab (*table);\n",
+                "    }\n",
+                "\n",
+                "  mt_first_pseudo_register\n",
+                "    = backend->register_tables->\
+                 x_first_pseudo_register;\n",
+                "  mt_n_reg_classes = \
+                 backend->register_tables->x_n_reg_classes;\n",
+                "  mt_regno_reg_class = \
+                 backend->register_tables->x_regno_reg_class;\n",
+                "\n",
+                "  /* Register usage was initialized from the \
+                 primary during\n",
+                "     general_init; redo it from the tables just \
+                 installed.  The\n",
+                "     switches that may override it have not been \
+                 decoded yet.  */\n",
+                "  init_reg_sets ();\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let names_declaration = Edit::Anchored {
+        file: "gcc/hard-reg-set.h".into(),
+        anchor: Anchor::once(
+            "p08c10-names-declaration",
+            "extern const char * reg_class_names[];\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* The active target's class names; installed with \
+                 its register\n",
+                "   tables.  */\n",
+                "extern const char *const *reg_class_names;\n",
+                "#else\n",
+                "extern const char * reg_class_names[];\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let names_definition = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-names-definition",
+            concat!(
+                "/* Array containing all of the register class \
+                 names.  */\n",
+                "const char * reg_class_names[] = REG_CLASS_NAMES;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Array containing all of the register class \
+                 names.  */\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "static const char *const initial_reg_class_names[]\n",
+                "  = REG_CLASS_NAMES;\n",
+                "const char *const *reg_class_names = \
+                 initial_reg_class_names;\n",
+                "#else\n",
+                "const char * reg_class_names[] = REG_CLASS_NAMES;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let reginfo_includes = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-reginfo-includes",
+            "#include \"regs.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"regs.h\"\n",
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let init_body = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-init-body",
+            concat!(
+                "  /* First copy the register information from the \
+                 initial int form into\n",
+                "     the regsets.  */\n",
+                "\n",
+                "  for (i = 0; i < N_REG_CLASSES; i++)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* Read the ACTIVE target's tables; the initial \
+                 tables above are\n",
+                "     only ever the primary's.  */\n",
+                "  const struct mt_register_tables *tables\n",
+                "    = this_target_backend->register_tables;\n",
+                "  int registers = (int) \
+                 tables->x_first_pseudo_register;\n",
+                "\n",
+                "  for (i = 0; i < tables->x_n_reg_classes; i++)\n",
+                "    {\n",
+                "      CLEAR_HARD_REG_SET (reg_class_contents[i]);\n",
+                "\n",
+                "      /* Note that this hard-codes 32, not \
+                 HOST_BITS_PER_INT.  */\n",
+                "      for (j = 0; j < registers; j++)\n",
+                "\tif (tables->x_reg_class_contents[i * \
+                 tables->x_n_reg_ints + j / 32]\n",
+                "\t    & ((unsigned) 1 << (j % 32)))\n",
+                "\t  SET_HARD_REG_BIT (reg_class_contents[i], j);\n",
+                "    }\n",
+                "  for (; i < MAX_REG_CLASSES; i++)\n",
+                "    CLEAR_HARD_REG_SET (reg_class_contents[i]);\n",
+                "\n",
+                "  memset (fixed_regs, 0, sizeof fixed_regs);\n",
+                "  memset (call_used_regs, 0, sizeof \
+                 call_used_regs);\n",
+                "  memcpy (fixed_regs, tables->x_fixed_regs, \
+                 registers);\n",
+                "  memcpy (call_used_regs, tables->x_call_used_regs, \
+                 registers);\n",
+                "  if (tables->x_reg_alloc_order != NULL)\n",
+                "    memcpy (reg_alloc_order, \
+                 tables->x_reg_alloc_order,\n",
+                "\t    registers * sizeof (int));\n",
+                "  else\n",
+                "    for (i = 0; i < registers; i++)\n",
+                "      reg_alloc_order[i] = i;\n",
+                "  for (i = 0; i < registers; i++)\n",
+                "    reg_names[i] = tables->x_reg_names[i];\n",
+                "  for (; i < MAX_HARD_REGISTERS; i++)\n",
+                "    reg_names[i] = \"\";\n",
+                "  reg_class_names = tables->x_reg_class_names;\n",
+                "#else\n",
+                "  /* First copy the register information from the \
+                 initial int form into\n",
+                "     the regsets.  */\n",
+                "\n",
+                "  for (i = 0; i < N_REG_CLASSES; i++)\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let init_body_close = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-init-body-close",
+            concat!(
+                "  memcpy (reg_names, initial_reg_names, sizeof \
+                 initial_reg_names);\n",
+                "\n",
+                "  SET_HARD_REG_SET (accessible_reg_set);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  memcpy (reg_names, initial_reg_names, sizeof \
+                 initial_reg_names);\n",
+                "#endif\n",
+                "\n",
+                "  SET_HARD_REG_SET (accessible_reg_set);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let initial_tables_guard = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-initial-guard",
+            "/* Used to initialize reg_alloc_order.  */\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* In a multi-target build these initial tables — \
+                 the primary's —\n",
+                "   only boot the runtime copies; init_reg_sets \
+                 reads the active\n",
+                "   target's own tables (register-tables.h).  */\n",
+                "#if !ENABLE_MULTI_TARGET\n",
+                "/* Used to initialize reg_alloc_order.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let initial_tables_guard_close = Edit::Anchored {
+        file: "gcc/reginfo.cc".into(),
+        anchor: Anchor::once(
+            "p08c10-initial-guard-close",
+            concat!(
+                "/* Array containing all of the register names.  */\n",
+                "static const char *const initial_reg_names[] = \
+                 REGISTER_NAMES;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Array containing all of the register names.  */\n",
+                "static const char *const initial_reg_names[] = \
+                 REGISTER_NAMES;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            header,
+            unit,
+            objects_entry,
+            backend_link,
+            blob_entry,
+            unit_rule,
+            backend_forward,
+            backend_field,
+            descriptor_include,
+            descriptor_extern,
+            descriptor_bind,
+            defaults_regno_class,
+            registry_includes,
+            registry_seed,
+            registry_install,
+            names_declaration,
+            reginfo_includes,
+            initial_tables_guard,
+            initial_tables_guard_close,
+            names_definition,
+            init_body,
+            init_body_close,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("OBJS"),
+                "Add target-register-tables.o.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/target-register-tables.o"),
+                "New rule; link it into each blob.",
+            ),
+            LogEntry::new(
+                "gcc/register-tables.h",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add register_tables.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Bind it.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                Some("REGNO_REG_CLASS"),
+                "Route through the active target in multi-target \
+                 host code.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_regno_reg_class"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("install_target_backend"),
+                "Install the register counts and REGNO_REG_CLASS; \
+                 rerun init_reg_sets.",
+            ),
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("reg_class_names"),
+                "An installable pointer in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/reginfo.cc",
+                Some("init_reg_sets"),
+                "Read the active target's tables in multi-target \
+                 builds; compile the initial tables out.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/10-register-tables".into(),
+        title: "Give each backend its register information".into(),
+        body: vec![
+            "The register information the compiler boots from — \
+             FIXED_REGISTERS, CALL_USED_REGISTERS, \
+             REG_CLASS_CONTENTS, REG_ALLOC_ORDER, the register and \
+             class names, and REGNO_REG_CLASS — lived in initializer \
+             tables reginfo.cc compiled from the primary's macros. A \
+             new unit, compiled once per enabled target inside the \
+             target's own header context and under its symbol \
+             renames, captures them into a descriptor-visible \
+             structure; installation copies the counts, repoints \
+             REGNO_REG_CLASS, and reruns init_reg_sets from the \
+             installed tables, before any option is decoded."
+                .to_string(),
+            "An empty REG_ALLOC_ORDER, and a missing one, both mean \
+             register number order, which the initialization now \
+             spells out. A single-target build compiles the unit for \
+             its one target but keeps reading the macros directly; \
+             its behavior is unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "dot, space, space, end of comment".into(),
         ],
     }
 }
