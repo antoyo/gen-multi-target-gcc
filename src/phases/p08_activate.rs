@@ -31,6 +31,7 @@ impl Phase for Activation {
             install_surface_commit(),
             register_constants_commit(),
             register_tables_commit(),
+            machine_thunk_commit(),
         ])
     }
 }
@@ -5224,6 +5225,446 @@ fn register_tables_commit() -> CommitPlan {
              spells out. A single-target build compiles the unit for \
              its one target but keeps reading the macros directly; \
              its behavior is unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "dot, space, space, end of comment".into(),
+        ],
+    }
+}
+
+/// Commit 11: cfun->machine belongs to the port, but the host's
+/// generated walkers mark it with the primary's layout. Under a new
+/// gengtype --mt-thunk flag the wrapper macros of the main run route
+/// the type's markers through the registry to the active backend's
+/// own renamed walker, aggregated per tag like the GTY roots.
+fn machine_thunk_commit() -> CommitPlan {
+    let gengtype_variable = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-gengtype-variable",
+            "static const char *mt_prefix_string;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static const char *mt_prefix_string;\n",
+                "\n",
+                "/* The one type whose markers route through the \
+                 multi-target\n",
+                "   backend registry; see --mt-thunk.  */\n",
+                "static const char *mt_thunk_type_string;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_option = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-gengtype-option",
+            "  {\"mt-prefix\", required_argument, NULL, 'm'},\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  {\"mt-prefix\", required_argument, NULL, 'm'},\n",
+                "  {\"mt-thunk\", required_argument, NULL, 'k'},\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_getopt = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-gengtype-getopt",
+            "\"hVvdP:S:B:I:w:r:Dm:\"",
+        ),
+        operation: Operation::Replace(
+            "\"hVvdP:S:B:I:w:r:Dm:k:\"".to_string(),
+        ),
+    };
+
+    let gengtype_case = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-gengtype-case",
+            concat!(
+                "\tcase 'm':\t\t/* --mt-prefix */\n",
+                "\t  if (optarg)\n",
+                "\t    mt_prefix_string = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing multi-target prefix\");\n",
+                "\t  break;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tcase 'm':\t\t/* --mt-prefix */\n",
+                "\t  if (optarg)\n",
+                "\t    mt_prefix_string = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing multi-target prefix\");\n",
+                "\t  break;\n",
+                "\tcase 'k':\t\t/* --mt-thunk */\n",
+                "\t  if (optarg)\n",
+                "\t    mt_thunk_type_string = optarg;\n",
+                "\t  else\n",
+                "\t    fatal (\"missing multi-target thunk type\");\n",
+                "\t  break;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gengtype_emission = Edit::Anchored {
+        file: "gcc/gengtype.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-gengtype-emission",
+            r##"	oprintf (output_header, "(X) do { \\\n");
+	oprintf (output_header,
+		 "  if ((intptr_t)(X) != 0) gt_%sx_%s (X);\\\n",
+		 wtd->prefix, s_id_for_tag);
+	oprintf (output_header, "  } while (0)\n");
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"	oprintf (output_header, "(X) do { \\\n");
+	if (mt_thunk_type_string != NULL
+	    && strcmp (s->u.s.tag, mt_thunk_type_string) == 0)
+	  {
+	    /* The type belongs to the active target; its markers
+	       route through the backend registry.  */
+	    oprintf (output_header,
+		     "  if ((intptr_t)(X) != 0) mt_active_%sx_%s (X);\\\n",
+		     wtd->prefix, s_id_for_tag);
+	    oprintf (output_header, "  } while (0)\n");
+	    oprintf (output_header,
+		     "extern void mt_active_%sx_%s (void *);\n",
+		     wtd->prefix, s_id_for_tag);
+	  }
+	else
+	  {
+	    oprintf (output_header,
+		     "  if ((intptr_t)(X) != 0) gt_%sx_%s (X);\\\n",
+		     wtd->prefix, s_id_for_tag);
+	    oprintf (output_header, "  } while (0)\n");
+	  }
+"##.to_string(),
+        ),
+    };
+
+    let makefile_gtype = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c11-makefile-gtype",
+            concat!(
+                "\t$(RUN_GEN) build/gengtype$(build_exeext) \
+                 $(GENGTYPE_FLAGS) \\\n",
+                "                    -r gtype.state\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t$(RUN_GEN) build/gengtype$(build_exeext) \
+                 $(GENGTYPE_FLAGS) \\\n",
+                "                    $(if $(multi_target_tags),\
+                 --mt-thunk=machine_function) \\\n",
+                "                    -r gtype.state\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_machine_sed = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c11-makefile-machine-sed",
+            concat!(
+                "mt_gt_root_sed = s/^.*ggc_root_tab \\\n",
+                "  \\(gt_ggc_r_[a-z0-9_]*\\).*/MT_GT_ROOT_TAB \
+                 (\\1)/p\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt_gt_root_sed = s/^.*ggc_root_tab \\\n",
+                "  \\(gt_ggc_r_[a-z0-9_]*\\).*/MT_GT_ROOT_TAB \
+                 (\\1)/p\n",
+                "\n",
+                "# The tag's renamed machine_function marker, when \
+                 the port\n",
+                "# has one.\n",
+                "mt_gt_machine_sed = s/^\\#define \
+                 gt_ggc_mx_machine_function /\\#define \\\n",
+                "  MT_GT_MACHINE_FUNCTION_GGC_MX /p\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_machine_emit = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c11-makefile-machine-emit",
+            concat!(
+                "\tsed -n '$(mt_gt_root_sed)' mt-$*/gt-*.h \\\n",
+                "\t  > tmp-mt-$*-gt-roots.h\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tsed -n '$(mt_gt_root_sed)' mt-$*/gt-*.h \\\n",
+                "\t  > tmp-mt-$*-gt-roots.h\n",
+                "\tsed -n '$(mt_gt_machine_sed)' mt-$*/gt-*.h \\\n",
+                "\t  >> tmp-mt-$*-gt-roots.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let backend_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c11-backend-fields",
+            concat!(
+                "  const struct mt_register_tables \
+                 *register_tables;\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  const struct mt_register_tables \
+                 *register_tables;\n",
+                "\n",
+                "  /* The port-owned machine_function markers \
+                 (per-target gengtype\n",
+                "     outputs); null when the port has no \
+                 machine_function, and the\n",
+                "     PCH walker is null for secondaries until PCH \
+                 carries target\n",
+                "     identity.  */\n",
+                "  void (*x_ggc_mx_machine_function) (void *);\n",
+                "  void (*x_pch_nx_machine_function) (void *);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_machine = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-descriptor-machine",
+            concat!(
+                "extern const struct mt_register_tables\n",
+                "  MT_RENAMED (target_register_tables);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "extern const struct mt_register_tables\n",
+                "  MT_RENAMED (target_register_tables);\n",
+                "\n",
+                "/* The port's machine_function markers.  A \
+                 secondary's aggregation\n",
+                "   header names its renamed marker; the primary's \
+                 are the host's\n",
+                "   own, whose presence the generated wrapper macro \
+                 signals.  In a\n",
+                "   multi-target build the primary must define \
+                 machine_function\n",
+                "   whenever any enabled target does, or the field \
+                 walk of struct\n",
+                "   function omits it.  */\n",
+                "#include \"gtype-desc.h\"\n",
+                "#if defined (MT_BACKEND_PREFIX) && defined \
+                 (MT_TARGETM_RENAMED)\n",
+                "# ifdef MT_GT_MACHINE_FUNCTION_GGC_MX\n",
+                "extern void MT_GT_MACHINE_FUNCTION_GGC_MX \
+                 (void *);\n",
+                "#  define MT_BACKEND_MACHINE_GGC_MX \
+                 MT_GT_MACHINE_FUNCTION_GGC_MX\n",
+                "# else\n",
+                "#  define MT_BACKEND_MACHINE_GGC_MX NULL\n",
+                "# endif\n",
+                "# define MT_BACKEND_MACHINE_PCH_NX NULL\n",
+                "#elif defined (gt_ggc_m_16machine_function)\n",
+                "# define MT_BACKEND_MACHINE_GGC_MX \
+                 gt_ggc_mx_machine_function\n",
+                "# define MT_BACKEND_MACHINE_PCH_NX \
+                 gt_pch_nx_machine_function\n",
+                "#else\n",
+                "# define MT_BACKEND_MACHINE_GGC_MX NULL\n",
+                "# define MT_BACKEND_MACHINE_PCH_NX NULL\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_bind = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-descriptor-bind",
+            concat!(
+                "  &MT_RENAMED (target_register_tables)\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  &MT_RENAMED (target_register_tables),\n",
+                "  MT_BACKEND_MACHINE_GGC_MX,\n",
+                "  MT_BACKEND_MACHINE_PCH_NX\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_thunks = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c11-registry-thunks",
+            concat!(
+                "  init_reg_sets ();\n",
+                "}\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  init_reg_sets ();\n",
+                "}\n",
+                "\n",
+                "/* cfun->machine belongs to the port; the generated \
+                 wrapper macros\n",
+                "   of a multi-target build route its markers here \
+                 (gengtype's\n",
+                "   --mt-thunk).  The wrappers only call on non-null \
+                 pointers, so a\n",
+                "   port with no machine_function never arrives \
+                 here.  */\n",
+                "\n",
+                "void\n",
+                "mt_active_ggc_mx_machine_function (void *x_p)\n",
+                "{\n",
+                "  gcc_assert \
+                 (this_target_backend->x_ggc_mx_machine_function\n",
+                "\t      != NULL);\n",
+                "  this_target_backend->x_ggc_mx_machine_function \
+                 (x_p);\n",
+                "}\n",
+                "\n",
+                "void\n",
+                "mt_active_pch_nx_machine_function (void *x_p)\n",
+                "{\n",
+                "  gcc_assert \
+                 (this_target_backend->x_pch_nx_machine_function\n",
+                "\t      != NULL);\n",
+                "  this_target_backend->x_pch_nx_machine_function \
+                 (x_p);\n",
+                "}\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            gengtype_variable,
+            gengtype_option,
+            gengtype_getopt,
+            gengtype_case,
+            gengtype_emission,
+            makefile_gtype,
+            makefile_machine_sed,
+            makefile_machine_emit,
+            backend_fields,
+            descriptor_machine,
+            descriptor_bind,
+            registry_thunks,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-gtype"),
+                "Pass --mt-thunk=machine_function in multi-target \
+                 builds.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_gt_machine_sed"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/mt-gt-roots.h"),
+                "Also name the tag's renamed machine_function \
+                 marker.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("mt_thunk_type_string"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("main"),
+                "Parse --mt-thunk.",
+            ),
+            LogEntry::new(
+                "gcc/gengtype.cc",
+                Some("write_types"),
+                "Route the flagged type's wrapper macros through \
+                 the registry thunks.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "Add the machine_function markers.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Bind them.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_ggc_mx_machine_function, \
+                      mt_active_pch_nx_machine_function"),
+                "New functions.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/11-machine-function".into(),
+        title: "Mark machine_function through the active backend"
+            .into(),
+        body: vec![
+            "cfun->machine points at a type each port defines for \
+             itself, and the host's generated walker marks it with \
+             the primary's layout — an activated secondary's \
+             machine_function would be walked as the primary's. \
+             Under a new gengtype --mt-thunk flag, the main run's \
+             wrapper macros for the type route through registry \
+             thunks to the active backend's walker: the primary \
+             binds the host's own, and a secondary binds the \
+             renamed walker its plugin outputs define, named by the \
+             same generated per-tag aggregation header as the GTY \
+             roots. A port with no machine_function binds null and \
+             is never reached, since the wrappers skip null \
+             pointers."
+                .to_string(),
+            "The PCH walker of a secondary stays null until PCH \
+             carries target identity; the primary's PCH path is \
+             unchanged. A single-target build passes no flag and \
+             its generated output is untouched."
                 .to_string(),
         ],
         transforms: vec![transform],
