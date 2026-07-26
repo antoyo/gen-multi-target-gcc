@@ -8013,6 +8013,14 @@ fn pointer_regnum_flip_commit() -> CommitPlan {
                 "  return FRAME_POINTER_REGNUM;\n",
                 "}\n",
                 "\n",
+                "/* rtl.h supplies this default; this unit reads the \
+                 target macros\n",
+                "   without it.  */\n",
+                "#ifndef HARD_FRAME_POINTER_REGNUM\n",
+                "# define HARD_FRAME_POINTER_REGNUM \
+                 FRAME_POINTER_REGNUM\n",
+                "#endif\n",
+                "\n",
                 "static int\n",
                 "scalar_hard_frame_pointer_regnum (void)\n",
                 "{\n",
