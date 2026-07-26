@@ -50,6 +50,7 @@ impl Phase for Activation {
             bool_attr_getters_null_commit(),
             eliminable_regs_commit(),
             cumulative_args_pad_commit(),
+            initial_elimination_offset_commit(),
         ])
     }
 }
@@ -8913,6 +8914,267 @@ fn cumulative_args_pad_commit() -> CommitPlan {
              cursor only; garbage collected members of a secondary's \
              cursor are a known gap, kept alongside the other \
              per-target GC work."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 30: INITIAL_ELIMINATION_OFFSET reads the active backend.
+/// The macro computes a target's elimination offsets from its own
+/// frame layout — x86's assert-laden version ran under aarch64 once
+/// the pairs themselves were right. The descriptor captures it, and
+/// the LRA and rtlanal call sites redefine the macro over the
+/// capture; rtlanal's own pair table routes like ira's.
+fn initial_elimination_offset_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c30-descriptor-field",
+            concat!(
+                "  void (*x_adjust_reg_alloc_order) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  void (*x_adjust_reg_alloc_order) (void);\n",
+                "\n",
+                "  /* INITIAL_ELIMINATION_OFFSET, storing the offset \
+                 between the pair\n",
+                "     through the third argument.  */\n",
+                "  void (*x_initial_elimination_offset) (int, int, \
+                 poly_int64 *);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c30-descriptor-thunk",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "/* INITIAL_ELIMINATION_OFFSET computes the target's \
+                 elimination\n",
+                "   offsets from its own frame layout.  */\n",
+                "static void\n",
+                "backend_initial_elimination_offset (int from, int \
+                 to,\n",
+                "\t\t\t\t    poly_int64 *offset)\n",
+                "{\n",
+                "  INITIAL_ELIMINATION_OFFSET (from, to, *offset);\n",
+                "}\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c30-descriptor-initializer",
+            concat!(
+                "#ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "  backend_adjust_reg_alloc_order,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "  backend_adjust_reg_alloc_order,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "\n",
+                "  backend_initial_elimination_offset,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let lra_redefine = Edit::Anchored {
+        file: "gcc/lra-eliminations.cc".into(),
+        anchor: Anchor::once(
+            "p08c30-lra-redefine",
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* The offsets must come from the target actually \
+                 active.  */\n",
+                "#undef INITIAL_ELIMINATION_OFFSET\n",
+                "#define INITIAL_ELIMINATION_OFFSET(FROM, TO, \
+                 OFFSET) \\\n",
+                "  this_target_backend->x_initial_elimination_offset \
+                 ((FROM), (TO), \\\n",
+                "\t\t\t\t\t\t     &(OFFSET))\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rtlanal_includes = Edit::Anchored {
+        file: "gcc/rtlanal.cc".into(),
+        anchor: Anchor::once(
+            "p08c30-rtlanal-includes",
+            "#include \"rtl-iter.h\"\n#include \"hard-reg-set.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"rtl-iter.h\"\n",
+                "#include \"hard-reg-set.h\"\n",
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* The offsets must come from the target actually \
+                 active.  */\n",
+                "#undef INITIAL_ELIMINATION_OFFSET\n",
+                "#define INITIAL_ELIMINATION_OFFSET(FROM, TO, \
+                 OFFSET) \\\n",
+                "  this_target_backend->x_initial_elimination_offset \
+                 ((FROM), (TO), \\\n",
+                "\t\t\t\t\t\t     &(OFFSET))\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let rtlanal_sizes = Edit::Anchored {
+        file: "gcc/rtlanal.cc".into(),
+        anchor: Anchor::all(
+            "p08c30-rtlanal-sizes",
+            "ARRAY_SIZE (table)",
+            3,
+        ),
+        operation: Operation::Replace("table_size".to_string()),
+    };
+
+    let rtlanal_table = Edit::Anchored {
+        file: "gcc/rtlanal.cc".into(),
+        anchor: Anchor::once(
+            "p08c30-rtlanal-table",
+            concat!(
+                "  static const struct elim_table_t\n",
+                "  {\n",
+                "    const int from;\n",
+                "    const int to;\n",
+                "  } table[] = ELIMINABLE_REGS;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* A static image of ELIMINABLE_REGS would \
+                 capture whichever\n",
+                "     target was active when this function first \
+                 ran.  */\n",
+                "  const struct mt_eliminable_pair *table\n",
+                "    = this_target_backend->register_tables\
+->x_eliminable_regs;\n",
+                "  const unsigned int table_size\n",
+                "    = this_target_backend->register_tables\
+->x_eliminable_regs_count;\n",
+                "#else\n",
+                "  static const struct elim_table_t\n",
+                "  {\n",
+                "    const int from;\n",
+                "    const int to;\n",
+                "  } table[] = ELIMINABLE_REGS;\n",
+                "  const unsigned int table_size = ARRAY_SIZE \
+                 (table);\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
+            lra_redefine,
+            rtlanal_includes,
+            rtlanal_sizes,
+            rtlanal_table,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_initial_elimination_offset.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_initial_elimination_offset"),
+                "New function; capture INITIAL_ELIMINATION_OFFSET.",
+            ),
+            LogEntry::new(
+                "gcc/lra-eliminations.cc",
+                None,
+                "Redefine INITIAL_ELIMINATION_OFFSET over the active \
+                 backend's capture in a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/rtlanal.cc",
+                None,
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/rtlanal.cc",
+                Some("get_initial_register_offset"),
+                "Read the active backend's elimination pairs instead \
+                 of a lazily initialized static image.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/30-initial-elimination-offset".into(),
+        title: "Capture INITIAL_ELIMINATION_OFFSET in the backend \
+                descriptor"
+            .into(),
+        body: vec![
+            "The macro computes a target's elimination offsets from \
+             its own frame layout, and its expansions in \
+             lra-eliminations.cc and rtlanal.cc are the primary's, \
+             so once the elimination pairs themselves came from the \
+             active target, the primary's offset function ran on \
+             them and tripped its own asserts. Each descriptor \
+             captures the macro as a callable inside the target's \
+             header context, both files redefine the macro over the \
+             capture, and rtlanal's own copy of the pair table \
+             routes to the captured pairs like ira's. The old \
+             reload again keeps its static image: every port with a \
+             secondary-target capture uses LRA."
                 .to_string(),
         ],
         transforms: vec![transform],
