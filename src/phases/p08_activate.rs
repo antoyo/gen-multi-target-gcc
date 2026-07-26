@@ -7372,92 +7372,93 @@ fn option_entry_points_rename_commit() -> CommitPlan {
 /// macro rewrites the register allocation order at allocator setup —
 /// x86's rewrite ran under every backend, leaving high secondary
 /// registers unreachable through reg_alloc_order and tripping the
-/// setup_class_hard_regs count assert. The register-tables unit
-/// captures it per target, null when the target defines none.
+/// setup_class_hard_regs count assert. The descriptor captures it
+/// per target (the register-tables unit cannot: the port protos
+/// guard the rewrite function's declaration behind RTX_CODE), null
+/// when the target defines none.
 fn adjust_reg_alloc_order_commit() -> CommitPlan {
-    let tables_member = Edit::Anchored {
-        file: "gcc/register-tables.h".into(),
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
         anchor: Anchor::once(
-            "p08c22-tables-member",
-            "  const int *x_reg_alloc_order;\n",
+            "p08c22-descriptor-field",
+            concat!(
+                "  void (*x_init_expanders) (void);\n",
+                "};\n",
+            ),
         ),
         operation: Operation::Replace(
             concat!(
-                "  const int *x_reg_alloc_order;\n",
+                "  void (*x_init_expanders) (void);\n",
                 "\n",
                 "  /* ADJUST_REG_ALLOC_ORDER, the allocation-order \
                  rewrite a target\n",
                 "     may run at allocator setup; null when the \
                  target defines none.  */\n",
                 "  void (*x_adjust_reg_alloc_order) (void);\n",
+                "};\n",
             )
             .to_string(),
         ),
     };
 
-    let capture_function = Edit::Anchored {
-        file: "gcc/target-register-tables.cc".into(),
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
         anchor: Anchor::once(
-            "p08c22-capture-function",
+            "p08c22-descriptor-thunk",
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "static const int table_alloc_order[] = \
-                 REG_ALLOC_ORDER;\n",
-                "#endif\n",
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
             ),
         ),
-        operation: Operation::Replace(
+        operation: Operation::InsertBefore(
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "static const int table_alloc_order[] = \
-                 REG_ALLOC_ORDER;\n",
-                "#endif\n",
-                "\n",
+                "/* ADJUST_REG_ALLOC_ORDER is the target's \
+                 allocation-order rewrite,\n",
+                "   run at allocator setup against the target's own \
+                 options; captured\n",
+                "   when the target defines one.  */\n",
                 "#ifdef ADJUST_REG_ALLOC_ORDER\n",
-                "/* The allocation-order rewrite runs against the \
-                 target's own\n",
-                "   options at allocator setup.  */\n",
                 "static void\n",
-                "table_adjust_reg_alloc_order (void)\n",
+                "backend_adjust_reg_alloc_order (void)\n",
                 "{\n",
                 "  ADJUST_REG_ALLOC_ORDER;\n",
                 "}\n",
                 "#endif\n",
+                "\n",
             )
             .to_string(),
         ),
     };
 
-    let capture_initializer = Edit::Anchored {
-        file: "gcc/target-register-tables.cc".into(),
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
         anchor: Anchor::once(
-            "p08c22-capture-initializer",
+            "p08c22-descriptor-initializer",
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "  /* An empty REG_ALLOC_ORDER means register number \
-                 order.  */\n",
-                "  (sizeof table_alloc_order != 0 ? table_alloc_order \
-                 : NULL),\n",
+                "#ifdef INIT_EXPANDERS\n",
+                "  backend_init_expanders,\n",
                 "#else\n",
                 "  NULL,\n",
                 "#endif\n",
+                "};\n",
             ),
         ),
         operation: Operation::Replace(
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "  /* An empty REG_ALLOC_ORDER means register number \
-                 order.  */\n",
-                "  (sizeof table_alloc_order != 0 ? table_alloc_order \
-                 : NULL),\n",
+                "#ifdef INIT_EXPANDERS\n",
+                "  backend_init_expanders,\n",
                 "#else\n",
                 "  NULL,\n",
                 "#endif\n",
+                "\n",
                 "#ifdef ADJUST_REG_ALLOC_ORDER\n",
-                "  table_adjust_reg_alloc_order,\n",
+                "  backend_adjust_reg_alloc_order,\n",
                 "#else\n",
                 "  NULL,\n",
                 "#endif\n",
+                "};\n",
             )
             .to_string(),
         ),
@@ -7473,7 +7474,6 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
             concat!(
                 "#include \"regs.h\"\n",
                 "#include \"target-backend.h\"\n",
-                "#include \"register-tables.h\"\n",
                 "#include \"ira.h\"\n",
             )
             .to_string(),
@@ -7493,12 +7493,10 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
         operation: Operation::Replace(
             concat!(
                 "#if ENABLE_MULTI_TARGET\n",
-                "  {\n",
-                "    const struct mt_register_tables *mt_tables\n",
-                "      = this_target_backend->register_tables;\n",
-                "    if (mt_tables->x_adjust_reg_alloc_order != NULL)\n",
-                "      mt_tables->x_adjust_reg_alloc_order ();\n",
-                "  }\n",
+                "  if (this_target_backend->x_adjust_reg_alloc_order \
+                 != NULL)\n",
+                "    this_target_backend->x_adjust_reg_alloc_order \
+                 ();\n",
                 "#else\n",
                 "# ifdef ADJUST_REG_ALLOC_ORDER\n",
                 "  ADJUST_REG_ALLOC_ORDER;\n",
@@ -7511,21 +7509,21 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
 
     let transform = Transform {
         edits: vec![
-            tables_member,
-            capture_function,
-            capture_initializer,
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
             ira_include,
             ira_route,
         ],
         log: vec![
             LogEntry::new(
-                "gcc/register-tables.h",
-                Some("mt_register_tables"),
+                "gcc/target-backend.h",
+                Some("target_backend"),
                 "New member x_adjust_reg_alloc_order.",
             ),
             LogEntry::new(
-                "gcc/target-register-tables.cc",
-                Some("table_adjust_reg_alloc_order"),
+                "gcc/target-backend-def.cc",
+                Some("backend_adjust_reg_alloc_order"),
                 "New function; capture ADJUST_REG_ALLOC_ORDER when \
                  the target defines one.",
             ),
@@ -7540,7 +7538,8 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
 
     CommitPlan {
         slug: "p08-activate/22-adjust-reg-alloc-order".into(),
-        title: "Capture ADJUST_REG_ALLOC_ORDER in the register tables"
+        title: "Capture ADJUST_REG_ALLOC_ORDER in the backend \
+                descriptor"
             .into(),
         body: vec![
             "The macro rewrites the register allocation order at \
@@ -7550,11 +7549,13 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
              it filled reg_alloc_order with the primary's numbering, \
              the secondary's higher registers became unreachable \
              through the order, and setup_class_hard_regs tripped \
-             its count assert. The per-target register-tables unit \
-             captures the macro as a callable inside the target's \
-             header context, null for the targets that define none, \
-             and the call site routes through the active backend's \
-             tables."
+             its count assert. Each descriptor captures the macro as \
+             a callable inside the target's header context — the \
+             per-target register-tables unit cannot carry this one, \
+             because the ports declare the rewrite functions behind \
+             RTX_CODE, which that unit's minimal includes never \
+             define — null for the targets that define none, and \
+             the call site routes through the active descriptor."
                 .to_string(),
         ],
         transforms: vec![transform],
