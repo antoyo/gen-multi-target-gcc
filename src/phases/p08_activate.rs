@@ -49,6 +49,7 @@ impl Phase for Activation {
             pointer_regnum_flip_commit(),
             bool_attr_getters_null_commit(),
             eliminable_regs_commit(),
+            cumulative_args_pad_commit(),
         ])
     }
 }
@@ -8768,6 +8769,150 @@ fn eliminable_regs_commit() -> CommitPlan {
              read the active backend's table. The old reload keeps \
              its static image: every port with a secondary-target \
              capture uses LRA."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 29: every target sees one rtl_data layout. CUMULATIVE_ARGS
+/// is a per-target type embedded in crtl->args, so each context laid
+/// the following members out at different offsets — aarch64's frame
+/// layout read crtl->abi as null through its own skewed view. The
+/// maxima probe measures the cursor per target and the shared layout
+/// pads it to the largest.
+fn cumulative_args_pad_commit() -> CommitPlan {
+    let maxima_probe = Edit::Anchored {
+        file: "gcc/genmt-maxima.cc".into(),
+        anchor: Anchor::once(
+            "p08c29-maxima-probe",
+            "  printf (\"n_reg_classes %d\\n\", (int) N_REG_CLASSES);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  printf (\"n_reg_classes %d\\n\", (int) \
+                 N_REG_CLASSES);\n",
+                "  printf (\"cumulative_args_size %d\\n\",\n",
+                "\t  (int) sizeof (CUMULATIVE_ARGS));\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let maxima_merge = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c29-maxima-merge",
+            concat!(
+                "\t\tprintf \"#define MT_MAX_REG_CLASSES %d\\n\", \\\n",
+                "\t\t  mt_max[\"n_reg_classes\"]; \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t\tprintf \"#define MT_MAX_REG_CLASSES %d\\n\", \\\n",
+                "\t\t  mt_max[\"n_reg_classes\"]; \\\n",
+                "\t\tprintf \"#define MT_MAX_CUMULATIVE_ARGS_SIZE \
+                 %d\\n\", \\\n",
+                "\t\t  mt_max[\"cumulative_args_size\"]; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pad_macro = Edit::Anchored {
+        file: "gcc/emit-rtl.h".into(),
+        anchor: Anchor::once(
+            "p08c29-pad-macro",
+            "struct GTY(()) incoming_args {\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* Every enabled target must see one rtl_data \
+                 layout, so the\n",
+                "   argument cursor below pads out to the largest \
+                 among them.  */\n",
+                "#define MT_CUMULATIVE_ARGS_PAD \\\n",
+                "  (MT_MAX_CUMULATIVE_ARGS_SIZE - sizeof \
+                 (CUMULATIVE_ARGS))\n",
+                "#endif\n",
+                "\n",
+                "struct GTY(()) incoming_args {\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pad_member = Edit::Anchored {
+        file: "gcc/emit-rtl.h".into(),
+        anchor: Anchor::once(
+            "p08c29-pad-member",
+            concat!(
+                "  /* Quantities of various kinds of registers\n",
+                "     used for the current function's args.  */\n",
+                "  CUMULATIVE_ARGS info;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Quantities of various kinds of registers\n",
+                "     used for the current function's args.  */\n",
+                "  CUMULATIVE_ARGS info;\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* gengtype walks the primary's own cursor only; \
+                 garbage\n",
+                "     collected members of a secondary's cursor are \
+                 a known gap\n",
+                "     here.  */\n",
+                "  char mt_info_pad[MT_CUMULATIVE_ARGS_PAD];\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![maxima_probe, maxima_merge, pad_macro, pad_member],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmt-maxima.cc",
+                Some("main"),
+                "Print the argument cursor's size.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-maxima.h"),
+                "Emit MT_MAX_CUMULATIVE_ARGS_SIZE.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.h",
+                Some("incoming_args"),
+                "Pad the argument cursor to the largest enabled \
+                 target's in a multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/29-cumulative-args-pad".into(),
+        title: "Give every target one rtl_data layout".into(),
+        body: vec![
+            "CUMULATIVE_ARGS is a per-target type embedded in the \
+             middle of crtl->args, so host code and each target's \
+             own code laid out every following rtl_data member at \
+             different offsets: aarch64's frame layout read \
+             crtl->abi — stored by host code at the host's offset — \
+             as null through its own view of the structure. The \
+             maxima probe now measures the argument cursor once per \
+             enabled target, and the shared layout pads the cursor \
+             out to the largest, exactly as the option structures \
+             already pad. gengtype keeps walking the primary's own \
+             cursor only; garbage collected members of a secondary's \
+             cursor are a known gap, kept alongside the other \
+             per-target GC work."
                 .to_string(),
         ],
         transforms: vec![transform],
