@@ -48,6 +48,7 @@ impl Phase for Activation {
             max_stack_alignment_flip_commit(),
             pointer_regnum_flip_commit(),
             bool_attr_getters_null_commit(),
+            eliminable_regs_commit(),
         ])
     }
 }
@@ -8442,6 +8443,331 @@ fn bool_attr_getters_null_commit() -> CommitPlan {
              call crashed on the null. The three routing macros \
              become inline wrappers that read a null capture as the \
              stub's constant one."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 28: the register elimination pairs read the active
+/// backend. LRA's pair table is a namespace-scope static built from
+/// ELIMINABLE_REGS — with the register numbers now runtime scalars
+/// it dynamic-initializes at startup, before activation, baking the
+/// primary's pairs; ira's function-local static only got the right
+/// pairs by initialization timing. The register-tables unit captures
+/// the pairs natively per target and both allocators route.
+fn eliminable_regs_commit() -> CommitPlan {
+    let pair_struct = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c28-pair-struct",
+            "\nstruct mt_register_tables\n{\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\n/* One register elimination pair, as \
+                 ELIMINABLE_REGS lists them.  */\n",
+                "struct mt_eliminable_pair\n",
+                "{\n",
+                "  int from;\n",
+                "  int to;\n",
+                "};\n",
+                "\n",
+                "struct mt_register_tables\n{\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tables_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c28-tables-members",
+            concat!(
+                "  /* The runtime-valued macros above.  */\n",
+                "  const struct mt_target_scalars *x_scalars;\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* The runtime-valued macros above.  */\n",
+                "  const struct mt_target_scalars *x_scalars;\n",
+                "\n",
+                "  /* ELIMINABLE_REGS: the target's register \
+                 elimination pairs.  */\n",
+                "  const struct mt_eliminable_pair *x_eliminable_regs;\n",
+                "  int x_eliminable_regs_count;\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_table = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-capture-table",
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "static const int table_alloc_order[] = \
+                 REG_ALLOC_ORDER;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "static const int table_alloc_order[] = \
+                 REG_ALLOC_ORDER;\n",
+                "#endif\n",
+                "\n",
+                "static const struct mt_eliminable_pair \
+                 table_eliminable_regs[]\n",
+                "  = ELIMINABLE_REGS;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-capture-initializer",
+            "  &target_scalars\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  &target_scalars,\n",
+                "  table_eliminable_regs,\n",
+                "  (int) ARRAY_SIZE (table_eliminable_regs),\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let lra_includes = Edit::Anchored {
+        file: "gcc/lra-eliminations.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-lra-includes",
+            "#include \"lra-int.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"lra-int.h\"\n",
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let lra_table = Edit::Anchored {
+        file: "gcc/lra-eliminations.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-lra-table",
+            concat!(
+                "/* This is an intermediate structure to initialize \
+                 the table.  It has\n",
+                "   exactly the members provided by ELIMINABLE_REGS.  \
+                 */\n",
+                "static const struct elim_table_1\n",
+                "{\n",
+                "  const int from;\n",
+                "  const int to;\n",
+                "} reg_eliminate_1[] =\n",
+                "\n",
+                "  ELIMINABLE_REGS;\n",
+                "\n",
+                "#define NUM_ELIMINABLE_REGS ARRAY_SIZE \
+                 (reg_eliminate_1)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "/* The active target's elimination pairs; a static \
+                 image of\n",
+                "   ELIMINABLE_REGS would initialize before \
+                 activation and bake the\n",
+                "   primary's register numbers in.  */\n",
+                "#define reg_eliminate_1 \\\n",
+                "  (this_target_backend->register_tables\
+->x_eliminable_regs)\n",
+                "#define NUM_ELIMINABLE_REGS \\\n",
+                "  ((size_t) \
+                 this_target_backend->register_tables\
+->x_eliminable_regs_count)\n",
+                "#else\n",
+                "/* This is an intermediate structure to initialize \
+                 the table.  It has\n",
+                "   exactly the members provided by ELIMINABLE_REGS.  \
+                 */\n",
+                "static const struct elim_table_1\n",
+                "{\n",
+                "  const int from;\n",
+                "  const int to;\n",
+                "} reg_eliminate_1[] =\n",
+                "\n",
+                "  ELIMINABLE_REGS;\n",
+                "\n",
+                "#define NUM_ELIMINABLE_REGS ARRAY_SIZE \
+                 (reg_eliminate_1)\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let lra_iterator_type = Edit::Anchored {
+        file: "gcc/lra-eliminations.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-lra-iterator-type",
+            "  const struct elim_table_1 *ep1;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  const struct mt_eliminable_pair *ep1;\n",
+                "#else\n",
+                "  const struct elim_table_1 *ep1;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ira_include = Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-ira-include",
+            "#include \"target-backend.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ira_table = Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-ira-table",
+            "  static const struct {const int from, to; } \
+             eliminables[] = ELIMINABLE_REGS;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* A static image of ELIMINABLE_REGS would \
+                 capture whichever\n",
+                "     target was active when this function first \
+                 ran.  */\n",
+                "  const struct mt_eliminable_pair *eliminables\n",
+                "    = this_target_backend->register_tables\
+->x_eliminable_regs;\n",
+                "  const int num_eliminables\n",
+                "    = this_target_backend->register_tables\
+->x_eliminable_regs_count;\n",
+                "#else\n",
+                "  static const struct {const int from, to; } \
+                 eliminables[] = ELIMINABLE_REGS;\n",
+                "  const int num_eliminables = (int) ARRAY_SIZE \
+                 (eliminables);\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ira_loop = Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c28-ira-loop",
+            "  for (i = 0; i < (int) ARRAY_SIZE (eliminables); i++)\n",
+        ),
+        operation: Operation::Replace(
+            "  for (i = 0; i < num_eliminables; i++)\n".to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            pair_struct,
+            tables_members,
+            capture_table,
+            capture_initializer,
+            lra_includes,
+            lra_table,
+            lra_iterator_type,
+            ira_include,
+            ira_table,
+            ira_loop,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_eliminable_pair"),
+                "New type.",
+            ),
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_register_tables"),
+                "New members x_eliminable_regs and \
+                 x_eliminable_regs_count.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("table_eliminable_regs"),
+                "New table; capture ELIMINABLE_REGS.",
+            ),
+            LogEntry::new(
+                "gcc/lra-eliminations.cc",
+                Some("reg_eliminate_1"),
+                "Read the active backend's pairs in a multi-target \
+                 build.",
+            ),
+            LogEntry::new(
+                "gcc/lra-eliminations.cc",
+                Some("init_elim_table"),
+                "Iterate them with the captured pair type.",
+            ),
+            LogEntry::new(
+                "gcc/ira.cc",
+                Some("ira_setup_eliminable_regset"),
+                "Likewise, instead of a lazily initialized static \
+                 image.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/28-eliminable-regs".into(),
+        title: "Read the register elimination pairs from the active \
+                backend"
+            .into(),
+        body: vec![
+            "ELIMINABLE_REGS names the pointer register numbers, \
+             which are now runtime scalars, so the static pair \
+             tables built from it no longer hold translation-time \
+             constants: LRA's namespace-scope table \
+             dynamic-initializes at startup, before activation, \
+             baking the primary's pairs — under a secondary its \
+             can_eliminate hook then rejected them — and ira's \
+             function-local static only captured the right pairs by \
+             the timing of its first call. The per-target \
+             register-tables unit, which compiles inside the \
+             target's header context where the numbers are \
+             constants, captures the pairs, and both allocators \
+             read the active backend's table. The old reload keeps \
+             its static image: every port with a secondary-target \
+             capture uses LRA."
                 .to_string(),
         ],
         transforms: vec![transform],
