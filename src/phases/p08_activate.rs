@@ -32,6 +32,11 @@ impl Phase for Activation {
             register_constants_commit(),
             register_tables_commit(),
             machine_thunk_commit(),
+            fence_lift_commit(),
+            option_sentinel_commit(),
+            absent_mode_guards_commit(),
+            insn_data_rename_commit(),
+            target_scalars_commit(),
         ])
     }
 }
@@ -5672,5 +5677,717 @@ fn machine_thunk_commit() -> CommitPlan {
         style_allowances: vec![
             "dot, space, space, end of comment".into(),
         ],
+    }
+}
+
+/// Commit 12: the fence lifts — a secondary backend's activation
+/// installs its descriptor surface exactly as the primary's does.
+fn fence_lift_commit() -> CommitPlan {
+    let lift = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c12-fence-lift",
+            concat!(
+                "  /* The installation of a secondary backend's \
+                 surface lands with the\n",
+                "     activation machinery proper.  */\n",
+                "  fatal_error (UNKNOWN_LOCATION,\n",
+                "\t       \"activation of the secondary target %qs \
+                 is not yet\"\n",
+                "\t       \" implemented\", by_triple);\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  install_target_backend (backend);\n",
+                "#else\n",
+                "  /* A single-target build knows only the \
+                 configured target; the\n",
+                "     registry never lists another.  */\n",
+                "  gcc_unreachable ();\n",
+                "#endif\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![lift],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("activate_target_backend"),
+                "Install secondary backends instead of the staged \
+                 error.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/12-activate-secondaries".into(),
+        title: "Activate secondary backends".into(),
+        body: vec![
+            "Everything a secondary needs at activation now travels \
+             with its descriptor: the hook vectors, the option \
+             tables and state images, the machine mode values and \
+             adjustments, the GTY roots, the register information \
+             and the machine_function markers. The staged error \
+             gives way to the same installation the primary takes, \
+             run before option decoding; a single-target registry \
+             never lists a second entry, so that path is \
+             unreachable there."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 13: one option sentinel space for every context. Each
+/// target's options.h ended its enum at its own count, so N_OPTS and
+/// the OPT_SPECIAL_* values baked into host code disagreed with the
+/// values a secondary's table rows carry.
+fn option_sentinel_commit() -> CommitPlan {
+    let opth = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p08c13-opth",
+            "print \"  N_OPTS,\"\nprint \"  OPT_SPECIAL_unknown,\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "if (mt_pin_sentinel != \"\") {\n",
+                "\t# Every context of a multi-target build shares \
+                 one sentinel\n",
+                "\t# space above any target's option count.\n",
+                "\tprint \"  N_OPTS_REAL,\"\n",
+                "\tprint \"  N_OPTS = 28672,\"\n",
+                "} else\n",
+                "\tprint \"  N_OPTS,\"\n",
+                "print \"  OPT_SPECIAL_unknown,\"\n",
+            )
+            .to_string(),
+        ),
+    };
+    let optc = Edit::Anchored {
+        file: "gcc/optc-gen.awk".into(),
+        anchor: Anchor::once(
+            "p08c13-optc",
+            "print \"const unsigned int cl_options_count = \
+             N_OPTS;\\n\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "if (mt_pin_sentinel != \"\")\n",
+                "\tprint \"const unsigned int cl_options_count = \
+                 N_OPTS_REAL;\\n\"\n",
+                "else\n",
+                "\tprint \"const unsigned int cl_options_count = \
+                 N_OPTS;\\n\"\n",
+            )
+            .to_string(),
+        ),
+    };
+    let host_optc = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c13-host-optc",
+            "\t       -v multi_target=\"$(multi_target_triples)\" \
+             < $< > $@\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t       -v multi_target=\
+                 \"$(multi_target_triples)\" \\\n",
+                "\t       $(if $(multi_target_tags),\
+                 -v mt_pin_sentinel=1) < $< > $@\n",
+            )
+            .to_string(),
+        ),
+    };
+    let host_opth = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c13-host-opth",
+            "\t       -f $(srcdir)/opth-gen.awk \\\n\t       < $< > \
+             tmp-options.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t       -f $(srcdir)/opth-gen.awk \\\n",
+                "\t       $(if $(multi_target_tags),\
+                 -v mt_pin_sentinel=1) \\\n",
+                "\t       < $< > tmp-options.h\n",
+            )
+            .to_string(),
+        ),
+    };
+    let tag_opth = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c13-tag-opth",
+            "\t  -f $(srcdir)/opth-gen.awk \\\n\t  < mt-$*/\
+             optionlist > tmp-mt-$*-options.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  -f $(srcdir)/opth-gen.awk \\\n",
+                "\t  -v mt_pin_sentinel=1 \\\n",
+                "\t  < mt-$*/optionlist > tmp-mt-$*-options.h\n",
+            )
+            .to_string(),
+        ),
+    };
+    let tag_optc = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c13-tag-optc",
+            "\t  -f $(srcdir)/optc-gen.awk -v mt_prefix=mt_$*_ \
+             \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  -f $(srcdir)/optc-gen.awk -v mt_prefix=mt_$*_ \
+                 \\\n",
+                "\t  -v mt_pin_sentinel=1 \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let chain_walk = Edit::Anchored {
+        file: "gcc/opts-common.cc".into(),
+        anchor: Anchor::once(
+            "p08c13-chain-walk",
+            r##"      /* Try the next possibility.  This is cl_options_count if there
+	 are no more.  */
+      mn = opt->back_chain;
+    }
+  while (mn != cl_options_count);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"      /* Try the next possibility.  This is N_OPTS - the shared
+	 sentinel of a multi-target build - if there are no more.  */
+      mn = opt->back_chain;
+    }
+  while (mn != N_OPTS);
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![opth, optc, host_optc, host_opth, tag_opth,
+                    tag_optc, chain_walk],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-options, s-options-h, mt-%/options.h, \
+                      mt-%/s-options"),
+                "Pass mt_pin_sentinel in multi-target builds.",
+            ),
+            LogEntry::new(
+                "gcc/opts-common.cc",
+                Some("find_opt"),
+                "Back chains terminate at the N_OPTS sentinel, not \
+                 the active table's count.",
+            ),
+            LogEntry::new(
+                "gcc/opth-gen.awk",
+                None,
+                "Under mt_pin_sentinel, pin N_OPTS and the \
+                 OPT_SPECIAL_* values above any target's count; \
+                 N_OPTS_REAL keeps the real count.",
+            ),
+            LogEntry::new(
+                "gcc/optc-gen.awk",
+                None,
+                "Count options with N_OPTS_REAL under \
+                 mt_pin_sentinel.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/13-option-sentinel".into(),
+        title: "Share one option sentinel space between targets"
+            .into(),
+        body: vec![
+            "A table row spells \"no alias\" as N_OPTS, and the \
+             OPT_SPECIAL_* codes follow it — values host code bakes \
+             from the primary's enum while each blob's rows carry \
+             its own: an activated secondary's every plain option \
+             looked like an alias to a garbage row. In a \
+             multi-target build every options.h now pins N_OPTS at \
+             one value above any target's count — the specials \
+             follow uniformly, and the real count keeps flowing \
+             through cl_options_count via N_OPTS_REAL. Single-target \
+             output is untouched."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 14: host code queries modes the union defines but the
+/// active target lacks; their table rows are zero and their real
+/// format null. Guard the query sites with mode_present_p as they
+/// surface.
+fn absent_mode_guards_commit() -> CommitPlan {
+    let floatn_first = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c14-floatn-first",
+            r##"      if (cand1.exists (&mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits > n
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"      if (cand1.exists (&mode)
+	  && mode_present_p (mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits > n
+"##.to_string(),
+        ),
+    };
+    let floatn_second = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c14-floatn-second",
+            r##"      if (cand2.exists (&mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits > n
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"      if (cand2.exists (&mode)
+	  && mode_present_p (mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits > n
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![floatn_first, floatn_second],
+        log: vec![
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_floatn_mode"),
+                "Skip candidate modes the active target lacks.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/14-absent-mode-guards".into(),
+        title: "Skip absent modes in the floatn queries".into(),
+        body: vec![
+            "Host code of a multi-target build sees HAVE_<mode> for \
+             every mode of the union, and the active target answers \
+             zero rows - and a null real format - for the ones it \
+             lacks: default_floatn_mode dereferenced the format of a \
+             candidate the primary contributed. mode_present_p, \
+             constant true in a single-target build, guards the \
+             candidates."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 15: a port reads its generated insn_data table directly;
+/// in a secondary blob that name bound the host's table. It joins
+/// the secondary tm.h rename list.
+fn insn_data_rename_commit() -> CommitPlan {
+    let rename = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c15-rename",
+            concat!(
+                "\t  for mt_name in targetm targetm_common \\\n",
+                "\t    ms_va_list_type_node linux_libc_has_function \
+                 \\\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  for mt_name in targetm targetm_common \
+                 insn_data \\\n",
+                "\t    ms_va_list_type_node linux_libc_has_function \
+                 \\\n",
+            )
+            .to_string(),
+        ),
+    };
+    let field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c15-field",
+            "  const struct insn_data_d *insn_data;\n",
+        ),
+        operation: Operation::Replace(
+            "  const struct insn_data_d *x_insn_data;\n".to_string(),
+        ),
+    };
+    let route = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p08c15-route",
+            "#define insn_data (this_target_backend->insn_data)\n",
+        ),
+        operation: Operation::Replace(
+            "#define insn_data (this_target_backend->x_insn_data)\n"
+                .to_string(),
+        ),
+    };
+    let transform = Transform {
+        edits: vec![rename, field, route],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Rename insn_data for secondary port code.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "The table field becomes x_insn_data; the rename \
+                 rewrote the member in secondary contexts.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                None,
+                "Route through the renamed field.",
+            ),
+        ],
+    };
+    CommitPlan {
+        slug: "p08-activate/15-insn-data-rename".into(),
+        title: "Give secondary port code its own insn_data".into(),
+        body: vec![
+            "Port code indexes insn_data with its own insn codes, \
+             and a secondary blob's reference bound the host's \
+             table: aarch64's builtin setup walked i386's rows. The \
+             name joins the secondary tm.h renames, binding each \
+             blob's own generated table; the primary and \
+             single-target builds bind exactly what they always \
+             did."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 16: runtime-valued target macros are expressions over the
+/// decoded option state on many ports, compiled into host code at
+/// the primary's field offsets. Each target exports them as
+/// callables; multi-target host code reads the C type sizes from the
+/// active target's. The remaining captured scalars flip in later
+/// commits, each with its own conversion sweep.
+fn target_scalars_commit() -> CommitPlan {
+    let header = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c16-header",
+            r##"struct mt_register_tables
+{
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"/* Runtime-valued target macros host code must read from the ACTIVE
+   target: on many ports these are expressions over the decoded
+   option state, at the port's own field offsets, so each entry is a
+   callable evaluated inside the target's context.  The mode-valued
+   entries return the union mode number.  */
+
+struct mt_target_scalars
+{
+  int (*x_char_type_size) (void);
+  int (*x_short_type_size) (void);
+  int (*x_int_type_size) (void);
+  int (*x_long_type_size) (void);
+  int (*x_long_long_type_size) (void);
+  int (*x_pointer_size) (void);
+  int (*x_units_per_word) (void);
+  int (*x_bits_per_word) (void);
+  int (*x_pmode) (void);
+  int (*x_function_mode) (void);
+  int (*x_stack_boundary) (void);
+  int (*x_biggest_alignment) (void);
+};
+
+struct mt_register_tables
+{
+"##.to_string(),
+        ),
+    };
+    let header_field = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c16-header-field",
+            r##"  int (*x_regno_reg_class) (unsigned int);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  int (*x_regno_reg_class) (unsigned int);
+
+  /* The runtime-valued macros above.  */
+  const struct mt_target_scalars *x_scalars;
+};
+"##.to_string(),
+        ),
+    };
+    let unit = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c16-unit",
+            r##"/* extern: a const object would otherwise have internal linkage in
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"/* The runtime-valued macros, evaluated in this target's context at
+   call time; several read the decoded option state.  */
+
+static int
+scalar_char_type_size (void)
+{
+  return CHAR_TYPE_SIZE;
+}
+
+static int
+scalar_short_type_size (void)
+{
+  return SHORT_TYPE_SIZE;
+}
+
+static int
+scalar_int_type_size (void)
+{
+  return INT_TYPE_SIZE;
+}
+
+static int
+scalar_long_type_size (void)
+{
+  return LONG_TYPE_SIZE;
+}
+
+static int
+scalar_long_long_type_size (void)
+{
+  return LONG_LONG_TYPE_SIZE;
+}
+
+static int
+scalar_pointer_size (void)
+{
+  return POINTER_SIZE;
+}
+
+static int
+scalar_units_per_word (void)
+{
+  return UNITS_PER_WORD;
+}
+
+static int
+scalar_bits_per_word (void)
+{
+  return BITS_PER_WORD;
+}
+
+static int
+scalar_pmode (void)
+{
+  return (int) Pmode;
+}
+
+static int
+scalar_function_mode (void)
+{
+  return (int) FUNCTION_MODE;
+}
+
+static int
+scalar_stack_boundary (void)
+{
+  return STACK_BOUNDARY;
+}
+
+static int
+scalar_biggest_alignment (void)
+{
+  return BIGGEST_ALIGNMENT;
+}
+
+static const struct mt_target_scalars target_scalars =
+{
+  scalar_char_type_size,
+  scalar_short_type_size,
+  scalar_int_type_size,
+  scalar_long_type_size,
+  scalar_long_long_type_size,
+  scalar_pointer_size,
+  scalar_units_per_word,
+  scalar_bits_per_word,
+  scalar_pmode,
+  scalar_function_mode,
+  scalar_stack_boundary,
+  scalar_biggest_alignment,
+};
+
+/* extern: a const object would otherwise have internal linkage in
+"##.to_string(),
+        ),
+    };
+    let unit_bind = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c16-unit-bind",
+            r##"  table_class_names,
+  target_regno_reg_class
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  table_class_names,
+  target_regno_reg_class,
+  &target_scalars
+};
+"##.to_string(),
+        ),
+    };
+    let defaults = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c16-defaults",
+            r##"#undef REGNO_REG_CLASS
+#define REGNO_REG_CLASS(REGNO) \
+  ((enum reg_class) mt_regno_reg_class (REGNO))
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef REGNO_REG_CLASS
+#define REGNO_REG_CLASS(REGNO) \
+  ((enum reg_class) mt_regno_reg_class (REGNO))
+#include "register-tables.h"
+extern const struct mt_target_scalars *mt_active_target_scalars;
+#undef CHAR_TYPE_SIZE
+#define CHAR_TYPE_SIZE (mt_active_target_scalars->x_char_type_size ())
+#undef SHORT_TYPE_SIZE
+#define SHORT_TYPE_SIZE (mt_active_target_scalars->x_short_type_size ())
+#undef INT_TYPE_SIZE
+#define INT_TYPE_SIZE (mt_active_target_scalars->x_int_type_size ())
+#undef LONG_TYPE_SIZE
+#define LONG_TYPE_SIZE (mt_active_target_scalars->x_long_type_size ())
+#undef LONG_LONG_TYPE_SIZE
+#define LONG_LONG_TYPE_SIZE (mt_active_target_scalars->x_long_long_type_size ())
+#endif
+"##.to_string(),
+        ),
+    };
+    let registry = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c16-registry",
+            r##"extern int target_regno_reg_class (unsigned int);
+int (*mt_regno_reg_class) (unsigned int) = target_regno_reg_class;
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"extern int target_regno_reg_class (unsigned int);
+int (*mt_regno_reg_class) (unsigned int) = target_regno_reg_class;
+
+/* The runtime-valued macros of the active target; see defaults.h.
+   The seed is the primary's own table.  */
+extern const struct mt_register_tables target_register_tables;
+const struct mt_target_scalars *mt_active_target_scalars;
+
+/* Boot the pointer before any host macro reads it; dynamic
+   initialization runs before main.  */
+static const int mt_scalars_boot
+  = (mt_active_target_scalars
+     = target_register_tables.x_scalars, 0);
+"##.to_string(),
+        ),
+    };
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c16-registry-install",
+            r##"  mt_regno_reg_class = backend->register_tables->x_regno_reg_class;
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  mt_regno_reg_class = backend->register_tables->x_regno_reg_class;
+  mt_active_target_scalars = backend->register_tables->x_scalars;
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![header, header_field, unit, unit_bind, defaults, registry, registry_install],
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the C type sizes through the active target's \
+                 scalars in multi-target host code.",
+            ),
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New structure.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                None,
+                "Capture the runtime-valued macros as callables.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_target_scalars"),
+                "New variable; boot it from the primary, install the \
+                 active target's.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/16-target-scalars".into(),
+        title: "Read runtime-valued target macros from the active backend"
+            .into(),
+        body: vec![
+            "UNITS_PER_WORD, POINTER_SIZE, the C type sizes, Pmode \
+             and their kin are runtime expressions over the decoded \
+             option state on many ports, compiled into host code at \
+             the primary's own field offsets: with a secondary's \
+             option block installed they read garbage — \
+             default_scalar_mode_supported_p rejected TImode and the \
+             C front end lost its __int128 nodes. Each target's \
+             tables now carry these macros as callables evaluated \
+             inside the target's context. Host code reads the C type \
+             sizes from the active target now; the other captured \
+             scalars keep their native macros until their own \
+             conversion sweeps land. Target code, the generator \
+             programs and single-target builds are untouched."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
