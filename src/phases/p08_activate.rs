@@ -44,6 +44,7 @@ impl Phase for Activation {
             option_entry_points_rename_commit(),
             adjust_reg_alloc_order_commit(),
             init_sched_attrs_null_commit(),
+            stack_boundary_flip_commit(),
         ])
     }
 }
@@ -7627,6 +7628,166 @@ fn init_sched_attrs_null_commit() -> CommitPlan {
              through the routed pointer and crashed on the null \
              under a tuneless secondary. The routing macro becomes \
              an inline wrapper that skips a null capture."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 24: the stack alignment macros read the active backend.
+/// PREFERRED_STACK_BOUNDARY on the primary is a runtime option
+/// variable its override hook never set under a secondary — expand
+/// divided by zero computing the frame phase. It joins the captured
+/// scalars, and the already-captured STACK_BOUNDARY and
+/// BIGGEST_ALIGNMENT flip with it.
+fn stack_boundary_flip_commit() -> CommitPlan {
+    let scalars_member = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c24-scalars-member",
+            concat!(
+                "  int (*x_biggest_alignment) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  int (*x_biggest_alignment) (void);\n",
+                "  int (*x_preferred_stack_boundary) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_function = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c24-capture-function",
+            concat!(
+                "static int\n",
+                "scalar_biggest_alignment (void)\n",
+                "{\n",
+                "  return BIGGEST_ALIGNMENT;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static int\n",
+                "scalar_biggest_alignment (void)\n",
+                "{\n",
+                "  return BIGGEST_ALIGNMENT;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_preferred_stack_boundary (void)\n",
+                "{\n",
+                "  return PREFERRED_STACK_BOUNDARY;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c24-capture-initializer",
+            concat!(
+                "  scalar_stack_boundary,\n",
+                "  scalar_biggest_alignment,\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_stack_boundary,\n",
+                "  scalar_biggest_alignment,\n",
+                "  scalar_preferred_stack_boundary,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c24-flips",
+            concat!(
+                "#undef POINTER_SIZE\n",
+                "#define POINTER_SIZE \
+                 (mt_active_target_scalars->x_pointer_size ())\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef POINTER_SIZE\n",
+                "#define POINTER_SIZE \
+                 (mt_active_target_scalars->x_pointer_size ())\n",
+                "#undef STACK_BOUNDARY\n",
+                "#define STACK_BOUNDARY \
+                 (mt_active_target_scalars->x_stack_boundary ())\n",
+                "#undef PREFERRED_STACK_BOUNDARY\n",
+                "#define PREFERRED_STACK_BOUNDARY \\\n",
+                "  (mt_active_target_scalars\
+->x_preferred_stack_boundary ())\n",
+                "#undef BIGGEST_ALIGNMENT\n",
+                "#define BIGGEST_ALIGNMENT \
+                 (mt_active_target_scalars->x_biggest_alignment ())\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_member,
+            capture_function,
+            capture_initializer,
+            flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New member x_preferred_stack_boundary.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_preferred_stack_boundary"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route STACK_BOUNDARY, PREFERRED_STACK_BOUNDARY and \
+                 BIGGEST_ALIGNMENT through the active target's \
+                 scalars in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/24-stack-boundary".into(),
+        title: "Read the stack alignment macros from the active \
+                backend"
+            .into(),
+        body: vec![
+            "PREFERRED_STACK_BOUNDARY on the primary is a runtime \
+             option variable that only its own override hook sets, \
+             so under a secondary the expand pass read zero and \
+             divided by it computing the frame phase. The macro \
+             joins the captured per-target scalars, and \
+             STACK_BOUNDARY and BIGGEST_ALIGNMENT — captured since \
+             the scalars landed, with their flips deferred — flip \
+             alongside, since the same host code derives stack and \
+             alignment decisions from all three."
                 .to_string(),
         ],
         transforms: vec![transform],
