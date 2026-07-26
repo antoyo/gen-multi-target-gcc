@@ -19,7 +19,7 @@ impl Phase for Activation {
         "Runtime activation"
     }
 
-    fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
+    fn plan(&self, config: &Config) -> Result<Vec<CommitPlan>> {
         Ok(vec![
             descriptor_surface_commit(),
             selection_commit(),
@@ -37,6 +37,8 @@ impl Phase for Activation {
             absent_mode_guards_commit(),
             insn_data_rename_commit(),
             target_scalars_commit(),
+            word_size_flip_commit(),
+            c_family_backend_commit(config),
         ])
     }
 }
@@ -5973,9 +5975,32 @@ fn absent_mode_guards_commit() -> CommitPlan {
         ),
     };
 
+    let complex_loop = Edit::Anchored {
+        file: "gcc/tree.cc".into(),
+        anchor: Anchor::once(
+            "p08c14-complex-loop",
+            r##"	type = lang_hooks.types.type_for_mode ((machine_mode) mode, 0);
+	if (type == NULL)
+	  continue;
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"	if (!mode_present_p ((machine_mode) mode))
+	  continue;
+	type = lang_hooks.types.type_for_mode ((machine_mode) mode, 0);
+	if (type == NULL)
+	  continue;
+"##.to_string(),
+        ),
+    };
     let transform = Transform {
-        edits: vec![floatn_first, floatn_second],
+        edits: vec![floatn_first, floatn_second, complex_loop],
         log: vec![
+            LogEntry::new(
+                "gcc/tree.cc",
+                Some("build_common_builtin_nodes"),
+                "Skip complex modes the active target lacks.",
+            ),
             LogEntry::new(
                 "gcc/targhooks.cc",
                 Some("default_floatn_mode"),
@@ -6389,5 +6414,426 @@ static const int mt_scalars_boot
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 17: the word and pointer sizes join the type sizes — the
+/// TImode acceptance in default_scalar_mode_supported_p is
+/// 2 * BITS_PER_WORD, and word_mode itself derives from these.
+fn word_size_flip_commit() -> CommitPlan {
+    let flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c17-flip",
+            r##"#undef LONG_LONG_TYPE_SIZE
+#define LONG_LONG_TYPE_SIZE (mt_active_target_scalars->x_long_long_type_size ())
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef LONG_LONG_TYPE_SIZE
+#define LONG_LONG_TYPE_SIZE (mt_active_target_scalars->x_long_long_type_size ())
+#undef UNITS_PER_WORD
+#define UNITS_PER_WORD (mt_active_target_scalars->x_units_per_word ())
+#undef BITS_PER_WORD
+#define BITS_PER_WORD (mt_active_target_scalars->x_bits_per_word ())
+#undef POINTER_SIZE
+#define POINTER_SIZE (mt_active_target_scalars->x_pointer_size ())
+#endif
+"##.to_string(),
+        ),
+    };
+    let transform = Transform {
+        edits: vec![flip],
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route UNITS_PER_WORD, BITS_PER_WORD and \
+                 POINTER_SIZE through the active target's scalars in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+    CommitPlan {
+        slug: "p08-activate/17-word-sizes".into(),
+        title: "Read the word and pointer sizes from the active \
+                backend"
+            .into(),
+        body: vec![
+            "The TImode acceptance in default_scalar_mode_supported_p \
+             is 2 * BITS_PER_WORD, word_mode and ptr_mode derive \
+             from these at initialization, and on the primary all \
+             three are runtime reads of its own option flags: under \
+             a secondary they read another target's bits. They join \
+             the type sizes behind the active target's scalars for \
+             multi-target host code."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 18: the C family's target macro registration reaches the
+/// active backend. TARGET_CPU_CPP_BUILTINS and
+/// REGISTER_TARGET_PRAGMAS are the primary's tm.h macros baked into
+/// c-cppbuiltin.cc and c-pragma.cc; under a secondary they invoked
+/// the primary's port. Each target's surface is captured by a thunk
+/// unit compiled in the target's header context, registered by
+/// triple on the C-family side through weak declarations, and the
+/// two call sites route through the registry.
+fn c_family_backend_commit(config: &Config) -> CommitPlan {
+    let surface_header = Edit::NewFile {
+        path: "gcc/c-family/c-backend.h".into(),
+        contents: include_str!("../../templates/gcc/c-family/c-backend.h")
+            .to_string(),
+    };
+    let surface_unit = Edit::NewFile {
+        path: "gcc/c-family/c-backend-def.cc".into(),
+        contents: include_str!(
+            "../../templates/gcc/c-family/c-backend-def.cc"
+        )
+        .to_string(),
+    };
+    let registry_unit = Edit::NewFile {
+        path: "gcc/c-family/c-backend.cc".into(),
+        contents: include_str!("../../templates/gcc/c-family/c-backend.cc")
+            .to_string(),
+    };
+
+    let cppbuiltin_include = Edit::Anchored {
+        file: "gcc/c-family/c-cppbuiltin.cc".into(),
+        anchor: Anchor::once(
+            "p08c18-cppbuiltin-include",
+            "#include \"cppbuiltin.h\"\n#include \"configargs.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"cppbuiltin.h\"\n",
+                "#include \"configargs.h\"\n",
+                "#include \"c-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let cppbuiltin_route = Edit::Anchored {
+        file: "gcc/c-family/c-cppbuiltin.cc".into(),
+        anchor: Anchor::once(
+            "p08c18-cppbuiltin-route",
+            "  TARGET_CPU_CPP_BUILTINS ();\n  TARGET_OS_CPP_BUILTINS ();\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* The target's own macros come from the active \
+                 target's C-family\n",
+                "     surface; the OS and object format macros remain \
+                 the primary's,\n",
+                "     shared by every built-in target.  */\n",
+                "  mt_c_cpu_cpp_builtins (pfile);\n",
+                "#else\n",
+                "  TARGET_CPU_CPP_BUILTINS ();\n",
+                "#endif\n",
+                "  TARGET_OS_CPP_BUILTINS ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pragma_include = Edit::Anchored {
+        file: "gcc/c-family/c-pragma.cc".into(),
+        anchor: Anchor::once(
+            "p08c18-pragma-include",
+            "#include \"opt-suggestions.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"opt-suggestions.h\"\n",
+                "#include \"c-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pragma_route = Edit::Anchored {
+        file: "gcc/c-family/c-pragma.cc".into(),
+        anchor: Anchor::once(
+            "p08c18-pragma-route",
+            concat!(
+                "#ifdef REGISTER_TARGET_PRAGMAS\n",
+                "  REGISTER_TARGET_PRAGMAS ();\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  mt_c_register_pragmas ();\n",
+                "#else\n",
+                "# ifdef REGISTER_TARGET_PRAGMAS\n",
+                "  REGISTER_TARGET_PRAGMAS ();\n",
+                "# endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let family_objects_variable = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-family-objects-variable",
+            "# Language-specific object files shared by all C-family \
+             front ends.\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# In a multi-target build, the C-family binaries also \
+                 carry the\n",
+                "# registry of the targets' C-family surfaces and the \
+                 primary\n",
+                "# target's surface; the variable is empty in a \
+                 single-target build.\n",
+                "MT_C_FAMILY_OBJS = @multi_target_c_family_objects@\n",
+                "\n",
+                "# Language-specific object files shared by all \
+                 C-family front ends.\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let family_objects_link = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-family-objects-link",
+            "  c-family/c-type-mismatch.o\n",
+        ),
+        operation: Operation::Replace(
+            "  c-family/c-type-mismatch.o $(MT_C_FAMILY_OBJS)\n".to_string(),
+        ),
+    };
+
+    let port_objects_variable = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-port-objects-variable",
+            "mt_port_objects = @multi_target_port_objects@\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "mt_port_objects = @multi_target_port_objects@\n",
+                "mt_c_port_objects = @multi_target_c_port_objects@\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let port_rule_targets = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-port-rule-targets",
+            "$(mt_port_objects): mt-%.o: $(CONFIG_H) tree-check.h \
+             all-tree.def \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "$(mt_port_objects) $(mt_c_port_objects): mt-%.o: \
+                 $(CONFIG_H) \\\n",
+                "  tree-check.h all-tree.def \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let surface_rule = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-surface-rule",
+            concat!(
+                "mt_backend_descriptor_objects = \\\n",
+                "\t$(multi_target_tags:%=mt-%/target-backend-def.o)\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p08-makefile-c-backend.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry_list_dependency = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c18-registry-list-dependency",
+            "target-registry.o: mt-backend-list.h\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "target-registry.o: mt-backend-list.h\n",
+                "\n",
+                "c-family/c-backend.o: mt-backend-list.h\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let configure_objects = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p08c18-configure-objects",
+            concat!(
+                "multi_target_port_objects=",
+                "`echo $multi_target_port_objects`\n",
+                "AC_SUBST(multi_target_port_objects)\n",
+            ),
+        ),
+        operation: Operation::InsertAfter(
+            include_str!(
+                "../../templates/gcc/snippets/p08-configure-c-objects.ac"
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let transform = Transform {
+        edits: vec![
+            surface_header,
+            surface_unit,
+            registry_unit,
+            cppbuiltin_include,
+            cppbuiltin_route,
+            pragma_include,
+            pragma_route,
+            family_objects_variable,
+            family_objects_link,
+            port_objects_variable,
+            port_rule_targets,
+            surface_rule,
+            registry_list_dependency,
+            configure_objects,
+            regenerate_configure,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("MT_C_FAMILY_OBJS"),
+                "New variable: the registry of the targets' C-family \
+                 surfaces and the primary target's surface.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("C_COMMON_OBJS"),
+                "Link them into the C-family binaries.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_c_port_objects"),
+                "New variable.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%.o"),
+                "Compile the secondary targets' port C-family objects \
+                 like their other port units.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/c-backend-def.o"),
+                "New rule; compile each secondary target's C-family \
+                 surface inside the target's header context.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("c-family/c-backend.o"),
+                "Depend on mt-backend-list.h.",
+            ),
+            LogEntry::new(
+                "gcc/configure.ac",
+                Some("multi_target_c_port_objects"),
+                "Substitute the secondary targets' port C-family \
+                 objects.",
+            ),
+            LogEntry::new(
+                "gcc/configure.ac",
+                Some("multi_target_c_family_objects"),
+                "Substitute the surface registry's objects; link the \
+                 C front end against every target's surface.",
+            ),
+            LogEntry::new("gcc/configure", None, "Regenerate."),
+            LogEntry::new(
+                "gcc/c-family/c-backend.h",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-backend.cc",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-backend-def.cc",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-cppbuiltin.cc",
+                Some("c_cpp_builtins"),
+                "Invoke the active target's TARGET_CPU_CPP_BUILTINS \
+                 through its C-family surface in a multi-target \
+                 build.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-pragma.cc",
+                Some("init_pragma"),
+                "Likewise for REGISTER_TARGET_PRAGMAS.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/18-c-family-surface".into(),
+        title: "Route the C-family target hooks through the active \
+                backend"
+            .into(),
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+            "there should be exactly one space between function name \
+             and parenthesis",
+        ],
+        body: vec![
+            "TARGET_CPU_CPP_BUILTINS and REGISTER_TARGET_PRAGMAS are \
+             the target's own tm.h macros expanded in c-cppbuiltin.cc \
+             and c-pragma.cc, so the C family registered the \
+             primary's macros and pragmas whatever backend was \
+             active. Each target's two hooks are now captured as \
+             callables by a small surface unit compiled inside the \
+             target's header context — where a macro-only definition \
+             like m68k's expands against its own tm.h — and a \
+             C-family-side registry resolves the active backend's \
+             triplet to its surface at the two call sites. The \
+             surfaces stay out of the targets' blobs: the \
+             declarations are weak, the objects link into the \
+             C-family binaries only, and a front end without a \
+             target's C-family objects reports the target as \
+             unsupported. A secondary target's own <cpu>-c.cc \
+             compiles once per target like its other port units, \
+             while the OS-level C-family objects remain the \
+             primary's host copies, shared by every built-in \
+             target."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }

@@ -1,0 +1,16 @@
+
+# Each target's C-family surface: the shared source file compiled
+# inside the target's header context.  The primary target's surface
+# compiles from the same file in the host context through the
+# generic rule and is found by identity, so only the secondary
+# compiles pass a triplet.
+$(multi_target_tags:%=mt-%/c-backend-def.o): \
+  mt-%/c-backend-def.o: $(srcdir)/c-family/c-backend-def.cc \
+  mt-config-%.sh $(CONFIG_H) tree-check.h all-tree.def gtype-desc.h \
+  genrtl.h $(mt_target_code_prerequisites)
+	. ./mt-config-$*.sh; \
+	$(COMPILER) -c $(ALL_COMPILERFLAGS) $(mt_host_context_flags) \
+	  -I mt-$* $(ALL_CPPFLAGS) \
+	  -DMT_C_BACKEND_SYMBOL=mt_c_backend_$* \
+	  -DMT_C_BACKEND_TRIPLE="\"$$mt_triple\"" \
+	  -o $@ $<
