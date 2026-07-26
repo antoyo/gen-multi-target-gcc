@@ -52,6 +52,7 @@ impl Phase for Activation {
             cumulative_args_pad_commit(),
             initial_elimination_offset_commit(),
             constraint_ops_commit(),
+            pmode_flip_commit(),
         ])
     }
 }
@@ -9359,5 +9360,76 @@ fn constraint_ops_commit() -> CommitPlan {
         ],
         transforms: vec![transform],
         changes_artifacts: vec![],
+    }
+}
+
+/// Commit 32: Pmode and FUNCTION_MODE read the active backend. Both
+/// were captured with the other scalars; the flip waited. x86's
+/// Pmode reads its own option flags, which under aarch64 evaluate
+/// to the 32-bit pointer mode — LRA built SImode stack addresses on
+/// a 64-bit target and could not reload them.
+fn pmode_flip_commit() -> CommitPlan {
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c32-flips",
+            concat!(
+                "#undef ARG_POINTER_REGNUM\n",
+                "#define ARG_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_arg_pointer_regnum \
+                 ())\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef ARG_POINTER_REGNUM\n",
+                "#define ARG_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_arg_pointer_regnum \
+                 ())\n",
+                "#undef Pmode\n",
+                "#define Pmode \
+                 ((machine_mode) mt_active_target_scalars->x_pmode \
+                 ())\n",
+                "#undef FUNCTION_MODE\n",
+                "#define FUNCTION_MODE \\\n",
+                "  ((machine_mode) \
+                 mt_active_target_scalars->x_function_mode ())\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![flips],
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route Pmode and FUNCTION_MODE through the active \
+                 target's scalars in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/32-pmode".into(),
+        title: "Read Pmode and FUNCTION_MODE from the active backend"
+            .into(),
+        body: vec![
+            "Both modes were captured with the other per-target \
+             scalars; the flip waited for the sites between to \
+             land. The primary's Pmode is a runtime read of its own \
+             option flags — under a secondary they answer for the \
+             wrong target, and LRA built 32-bit stack addresses on \
+             a 64-bit target and could not reload them. Since the \
+             primary's definitions are already runtime expressions, \
+             no host use requires a translation-time constant."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
