@@ -43,6 +43,7 @@ impl Phase for Activation {
             init_expanders_commit(),
             option_entry_points_rename_commit(),
             adjust_reg_alloc_order_commit(),
+            init_sched_attrs_null_commit(),
         ])
     }
 }
@@ -7556,6 +7557,76 @@ fn adjust_reg_alloc_order_commit() -> CommitPlan {
              RTX_CODE, which that unit's minimal includes never \
              define — null for the targets that define none, and \
              the call site routes through the active descriptor."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 23: the init_sched_attrs routing tolerates targets without
+/// a tune attribute. Their generated insn-attr.h makes the name an
+/// empty statement and their descriptor carries null — x86 has the
+/// attribute, so the host expand pass calls the routed pointer and
+/// crashed on null under aarch64.
+fn init_sched_attrs_null_commit() -> CommitPlan {
+    let null_safe_wrapper = Edit::Anchored {
+        file: "gcc/insn-attr-ops.h".into(),
+        anchor: Anchor::once(
+            "p08c23-null-safe-wrapper",
+            "#define init_sched_attrs \
+             (this_target_backend->attr_ops.x_init_sched_attrs)\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* A target without a tune attribute has no \
+                 init_sched_attrs: its\n",
+                "   generated insn-attr.h makes the name an empty \
+                 statement and its\n",
+                "   descriptor carries null, so the routed call \
+                 checks first.  */\n",
+                "inline void\n",
+                "target_backend_init_sched_attrs (void)\n",
+                "{\n",
+                "  if (this_target_backend->attr_ops.x_init_sched_attrs \
+                 != NULL)\n",
+                "    this_target_backend->attr_ops.x_init_sched_attrs \
+                 ();\n",
+                "}\n",
+                "#define init_sched_attrs \
+                 target_backend_init_sched_attrs\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![null_safe_wrapper],
+        log: vec![
+            LogEntry::new(
+                "gcc/insn-attr-ops.h",
+                Some("target_backend_init_sched_attrs"),
+                "New function; route init_sched_attrs through it and \
+                 accept a null capture.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/23-init-sched-attrs-null".into(),
+        title: "Tolerate targets without init_sched_attrs in its \
+                routing"
+            .into(),
+        body: vec![
+            "Only targets with a tune attribute have the generated \
+             init_sched_attrs; for the others the generated \
+             insn-attr.h makes the name an empty statement and the \
+             descriptor carries null. The primary has the attribute, \
+             so the expand pass's call site compiles to a call \
+             through the routed pointer and crashed on the null \
+             under a tuneless secondary. The routing macro becomes \
+             an inline wrapper that skips a null capture."
                 .to_string(),
         ],
         transforms: vec![transform],
