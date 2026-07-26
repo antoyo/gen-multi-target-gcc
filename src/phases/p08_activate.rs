@@ -9388,13 +9388,14 @@ fn pmode_flip_commit() -> CommitPlan {
                 "  (mt_active_target_scalars->x_arg_pointer_regnum \
                  ())\n",
                 "#undef Pmode\n",
-                "#define Pmode \
-                 ((machine_mode) mt_active_target_scalars->x_pmode \
-                 ())\n",
+                "#define Pmode \\\n",
+                "  (scalar_int_mode ((scalar_int_mode::from_int) \\\n",
+                "\t\t    mt_active_target_scalars->x_pmode ()))\n",
                 "#undef FUNCTION_MODE\n",
                 "#define FUNCTION_MODE \\\n",
-                "  ((machine_mode) \
-                 mt_active_target_scalars->x_function_mode ())\n",
+                "  (scalar_int_mode ((scalar_int_mode::from_int) \\\n",
+                "\t\t    mt_active_target_scalars->x_function_mode \
+                 ()))\n",
                 "#endif\n",
             )
             .to_string(),
