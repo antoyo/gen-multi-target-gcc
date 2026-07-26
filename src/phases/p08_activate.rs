@@ -51,6 +51,7 @@ impl Phase for Activation {
             eliminable_regs_commit(),
             cumulative_args_pad_commit(),
             initial_elimination_offset_commit(),
+            constraint_ops_commit(),
         ])
     }
 }
@@ -9180,5 +9181,183 @@ fn initial_elimination_offset_commit() -> CommitPlan {
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 31: the generated constraint surface reads the active
+/// backend. tm-preds.h is inline host code over the primary's
+/// constraint enumeration and tables, so LRA matched aarch64
+/// operands against x86 constraints and could satisfy no
+/// alternative. The descriptor captures the sixteen entry points
+/// with the per-target enumerations carried as integers, and the
+/// host's tm_p.h routes the shared spellings through the capture.
+fn constraint_ops_commit() -> CommitPlan {
+    let ops_header = Edit::NewFile {
+        path: "gcc/tm-preds-ops.h".into(),
+        contents: include_str!("../../templates/gcc/tm-preds-ops.h")
+            .to_string(),
+    };
+
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c31-descriptor-field",
+            concat!(
+                "  void (*x_initial_elimination_offset) (int, int, \
+                 poly_int64 *);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  void (*x_initial_elimination_offset) (int, int, \
+                 poly_int64 *);\n",
+                "\n",
+                "  /* The generated constraint entry points \
+                 (tm-preds-ops.h).  */\n",
+                "  const struct mt_constraint_ops *constraint_ops;\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c31-descriptor-include",
+            "#include \"tm_p.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The descriptor captures the native constraint \
+                 entry points; the\n",
+                "   host tm_p.h must not route them back through the \
+                 descriptor.  */\n",
+                "#define MT_CONSTRAINT_OPS_NATIVE 1\n",
+                "#include \"tm_p.h\"\n",
+                "#include \"tm-preds-ops.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_adapters = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c31-descriptor-adapters",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p08-descriptor-constraint-ops.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c31-descriptor-initializer",
+            "  backend_initial_elimination_offset,\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  backend_initial_elimination_offset,\n",
+                "\n",
+                "  &backend_constraint_ops,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let tm_p_headers = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c31-tm-p-headers",
+            "\tHEADERS=\"$(tm_p_include_list)\" DEFINES=\"\" \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\tHEADERS=\"$(tm_p_include_list)$(if \
+                 $(multi_target_tags), tm-preds-ops.h)\" \\\n",
+                "\tDEFINES=\"\" \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            ops_header,
+            descriptor_field,
+            descriptor_include,
+            descriptor_adapters,
+            descriptor_initializer,
+            tm_p_headers,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/tm-preds-ops.h",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member constraint_ops.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_constraint_ops"),
+                "New table; capture the constraint entry points with \
+                 the enumerations carried as integers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("cs-tm_p.h"),
+                "Append tm-preds-ops.h to the host tm_p.h in a \
+                 multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/31-constraint-ops".into(),
+        style_allowances: vec!["dot, space, space, end of comment"],
+        title: "Route the constraint surface through the active \
+                backend"
+            .into(),
+        body: vec![
+            "The constraint entry points genpreds generates — \
+             lookup, satisfaction, length, kind and register class \
+             queries, and the register filters — are inline host \
+             code over the primary's constraint enumeration, so LRA \
+             matched every operand of a secondary's instructions \
+             against the primary's constraints and could satisfy no \
+             alternative for even a register move. Each descriptor \
+             now captures the sixteen entry points inside the \
+             target's header context, with constraint numbers, \
+             constraint types and register classes crossing as \
+             plain integers, since their enumerations are \
+             per-target. The host's tm_p.h gains tm-preds-ops.h, \
+             which routes the shared spellings through the active \
+             capture; ports, the descriptors and generator programs \
+             keep their native surfaces. The registry's boot \
+             descriptor makes the primary's capture the default, so \
+             a compilation without a selected target behaves as \
+             today."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
     }
 }
