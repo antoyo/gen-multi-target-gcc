@@ -45,6 +45,7 @@ impl Phase for Activation {
             adjust_reg_alloc_order_commit(),
             init_sched_attrs_null_commit(),
             stack_boundary_flip_commit(),
+            max_stack_alignment_flip_commit(),
         ])
     }
 }
@@ -7788,6 +7789,158 @@ fn stack_boundary_flip_commit() -> CommitPlan {
              the scalars landed, with their flips deferred — flip \
              alongside, since the same host code derives stack and \
              alignment decisions from all three."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 25: MAX_STACK_ALIGNMENT reads the active backend. x86
+/// defines it above STACK_BOUNDARY, so host code compiled
+/// SUPPORTS_STACK_ALIGNMENT as true and walked into the DRAP logic
+/// under aarch64, whose get_drap_rtx hook is the null default. The
+/// scalar is unsigned: x86's value is MAX_OFILE_ALIGNMENT, past
+/// INT_MAX.
+fn max_stack_alignment_flip_commit() -> CommitPlan {
+    let scalars_member = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c25-scalars-member",
+            concat!(
+                "  int (*x_preferred_stack_boundary) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  int (*x_preferred_stack_boundary) (void);\n",
+                "  unsigned int (*x_max_stack_alignment) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_function = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c25-capture-function",
+            concat!(
+                "static int\n",
+                "scalar_preferred_stack_boundary (void)\n",
+                "{\n",
+                "  return PREFERRED_STACK_BOUNDARY;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static int\n",
+                "scalar_preferred_stack_boundary (void)\n",
+                "{\n",
+                "  return PREFERRED_STACK_BOUNDARY;\n",
+                "}\n",
+                "\n",
+                "static unsigned int\n",
+                "scalar_max_stack_alignment (void)\n",
+                "{\n",
+                "  return MAX_STACK_ALIGNMENT;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c25-capture-initializer",
+            concat!(
+                "  scalar_preferred_stack_boundary,\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_preferred_stack_boundary,\n",
+                "  scalar_max_stack_alignment,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c25-flip",
+            concat!(
+                "#undef BIGGEST_ALIGNMENT\n",
+                "#define BIGGEST_ALIGNMENT \
+                 (mt_active_target_scalars->x_biggest_alignment ())\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef BIGGEST_ALIGNMENT\n",
+                "#define BIGGEST_ALIGNMENT \
+                 (mt_active_target_scalars->x_biggest_alignment ())\n",
+                "#undef MAX_STACK_ALIGNMENT\n",
+                "#define MAX_STACK_ALIGNMENT \\\n",
+                "  (mt_active_target_scalars->x_max_stack_alignment \
+                 ())\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_member,
+            capture_function,
+            capture_initializer,
+            flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New member x_max_stack_alignment.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_max_stack_alignment"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route MAX_STACK_ALIGNMENT through the active \
+                 target's scalars in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/25-max-stack-alignment".into(),
+        title: "Read MAX_STACK_ALIGNMENT from the active backend"
+            .into(),
+        body: vec![
+            "x86 raises MAX_STACK_ALIGNMENT above STACK_BOUNDARY, so \
+             host code compiled SUPPORTS_STACK_ALIGNMENT — defined \
+             as their comparison — as true and walked into the DRAP \
+             stack realignment logic under a secondary whose \
+             get_drap_rtx hook is the null default. With the macro \
+             behind the captured scalars, the comparison and the \
+             derived MAX_SUPPORTED_STACK_ALIGNMENT evaluate against \
+             the active target: the flip placed before the defaults \
+             that derive from the macro keeps those derivations \
+             routed too. The scalar is unsigned, since x86's value \
+             is MAX_OFILE_ALIGNMENT, past INT_MAX."
                 .to_string(),
         ],
         transforms: vec![transform],
