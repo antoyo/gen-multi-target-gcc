@@ -41,6 +41,7 @@ impl Phase for Activation {
             c_family_backend_commit(config),
             override_abi_format_commit(),
             init_expanders_commit(),
+            option_entry_points_rename_commit(),
         ])
     }
 }
@@ -7257,6 +7258,107 @@ fn init_expanders_commit() -> CommitPlan {
              macro as a callable inside the target's header context, \
              null for the targets that define none, and both call \
              sites route through the active descriptor."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 21: a secondary port's cl_target_option entry points bind
+/// its own generated copies. The port's calls carry the shared names
+/// and so linked against the host's options-save.cc — x86's restore,
+/// writing x86 fields at x86 offsets over the shared option block
+/// (found as seven wiped aarch64 slots, stack-protector-guard among
+/// them, matching the host image byte-for-byte). The names join the
+/// secondary tm.h rename list, and the descriptor undefines them
+/// before spelling the rename itself, as it already does for
+/// insn_data.
+fn option_entry_points_rename_commit() -> CommitPlan {
+    let rename_list = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c21-rename-list",
+            "\t  for mt_name in targetm targetm_common insn_data \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  for mt_name in targetm targetm_common insn_data \\\n",
+                "\t    cl_target_option_save cl_target_option_restore \\\n",
+                "\t    cl_target_option_print \\\n",
+                "\t    cl_target_option_print_diff \\\n",
+                "\t    cl_target_option_eq cl_target_option_hash \\\n",
+                "\t    cl_target_option_stream_out \\\n",
+                "\t    cl_target_option_stream_in \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_undefs = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c21-descriptor-undefs",
+            "extern void MT_RENAMED (cl_target_option_save)\n",
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "/* A secondary target's tm.h renames these entry \
+                 points for the\n",
+                "   port's own references; the descriptor spells the \
+                 rename itself.  */\n",
+                "#undef cl_target_option_save\n",
+                "#undef cl_target_option_restore\n",
+                "#undef cl_target_option_print\n",
+                "#undef cl_target_option_print_diff\n",
+                "#undef cl_target_option_eq\n",
+                "#undef cl_target_option_hash\n",
+                "#undef cl_target_option_stream_out\n",
+                "#undef cl_target_option_stream_in\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![rename_list, descriptor_undefs],
+        log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/cs-tm.h"),
+                "Rename the cl_target_option entry points in a \
+                 secondary target's tm.h.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Undefine the renames before declaring the entry \
+                 points; the descriptor spells the rename itself.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/21-option-entry-points".into(),
+        title: "Give secondary port code its own option entry points"
+            .into(),
+        body: vec![
+            "A port names cl_target_option_save and its siblings \
+             directly — aarch64's set_current_function restores the \
+             selected node on every function — and the shared \
+             spelling linked a secondary's port against the host's \
+             options-save.cc: the primary's restore wrote the \
+             primary's fields at the primary's offsets over the \
+             shared option block, wiping the fields of the target \
+             actually active. The entry points join the secondary \
+             tm.h rename list beside targetm and insn_data, binding \
+             every port reference to the target's own generated \
+             copies; the descriptor, which captures the renamed \
+             symbols through its own prefix macro, undefines the \
+             tm.h spellings first, exactly as it already does for \
+             insn_data."
                 .to_string(),
         ],
         transforms: vec![transform],
