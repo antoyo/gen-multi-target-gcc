@@ -42,6 +42,7 @@ impl Phase for Activation {
             override_abi_format_commit(),
             init_expanders_commit(),
             option_entry_points_rename_commit(),
+            adjust_reg_alloc_order_commit(),
         ])
     }
 }
@@ -7359,6 +7360,201 @@ fn option_entry_points_rename_commit() -> CommitPlan {
              symbols through its own prefix macro, undefines the \
              tm.h spellings first, exactly as it already does for \
              insn_data."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 22: ADJUST_REG_ALLOC_ORDER reaches the active backend. The
+/// macro rewrites the register allocation order at allocator setup —
+/// x86's rewrite ran under every backend, leaving high secondary
+/// registers unreachable through reg_alloc_order and tripping the
+/// setup_class_hard_regs count assert. The register-tables unit
+/// captures it per target, null when the target defines none.
+fn adjust_reg_alloc_order_commit() -> CommitPlan {
+    let tables_member = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c22-tables-member",
+            "  const int *x_reg_alloc_order;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  const int *x_reg_alloc_order;\n",
+                "\n",
+                "  /* ADJUST_REG_ALLOC_ORDER, the allocation-order \
+                 rewrite a target\n",
+                "     may run at allocator setup; null when the \
+                 target defines none.  */\n",
+                "  void (*x_adjust_reg_alloc_order) (void);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_function = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c22-capture-function",
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "static const int table_alloc_order[] = \
+                 REG_ALLOC_ORDER;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "static const int table_alloc_order[] = \
+                 REG_ALLOC_ORDER;\n",
+                "#endif\n",
+                "\n",
+                "#ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "/* The allocation-order rewrite runs against the \
+                 target's own\n",
+                "   options at allocator setup.  */\n",
+                "static void\n",
+                "table_adjust_reg_alloc_order (void)\n",
+                "{\n",
+                "  ADJUST_REG_ALLOC_ORDER;\n",
+                "}\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c22-capture-initializer",
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "  /* An empty REG_ALLOC_ORDER means register number \
+                 order.  */\n",
+                "  (sizeof table_alloc_order != 0 ? table_alloc_order \
+                 : NULL),\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef REG_ALLOC_ORDER\n",
+                "  /* An empty REG_ALLOC_ORDER means register number \
+                 order.  */\n",
+                "  (sizeof table_alloc_order != 0 ? table_alloc_order \
+                 : NULL),\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "#ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "  table_adjust_reg_alloc_order,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ira_include = Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c22-ira-include",
+            "#include \"regs.h\"\n#include \"ira.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"regs.h\"\n",
+                "#include \"target-backend.h\"\n",
+                "#include \"register-tables.h\"\n",
+                "#include \"ira.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ira_route = Edit::Anchored {
+        file: "gcc/ira.cc".into(),
+        anchor: Anchor::once(
+            "p08c22-ira-route",
+            concat!(
+                "#ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "  ADJUST_REG_ALLOC_ORDER;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  {\n",
+                "    const struct mt_register_tables *mt_tables\n",
+                "      = this_target_backend->register_tables;\n",
+                "    if (mt_tables->x_adjust_reg_alloc_order != NULL)\n",
+                "      mt_tables->x_adjust_reg_alloc_order ();\n",
+                "  }\n",
+                "#else\n",
+                "# ifdef ADJUST_REG_ALLOC_ORDER\n",
+                "  ADJUST_REG_ALLOC_ORDER;\n",
+                "# endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            tables_member,
+            capture_function,
+            capture_initializer,
+            ira_include,
+            ira_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_register_tables"),
+                "New member x_adjust_reg_alloc_order.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("table_adjust_reg_alloc_order"),
+                "New function; capture ADJUST_REG_ALLOC_ORDER when \
+                 the target defines one.",
+            ),
+            LogEntry::new(
+                "gcc/ira.cc",
+                Some("setup_alloc_regs"),
+                "Invoke the active backend's capture in a \
+                 multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/22-adjust-reg-alloc-order".into(),
+        title: "Capture ADJUST_REG_ALLOC_ORDER in the register tables"
+            .into(),
+        body: vec![
+            "The macro rewrites the register allocation order at \
+             allocator setup, reading the target's own option flags, \
+             and its expansion in setup_alloc_regs is the primary's, \
+             so under a secondary the primary's rewrite ran instead: \
+             it filled reg_alloc_order with the primary's numbering, \
+             the secondary's higher registers became unreachable \
+             through the order, and setup_class_hard_regs tripped \
+             its count assert. The per-target register-tables unit \
+             captures the macro as a callable inside the target's \
+             header context, null for the targets that define none, \
+             and the call site routes through the active backend's \
+             tables."
                 .to_string(),
         ],
         transforms: vec![transform],
