@@ -8832,7 +8832,7 @@ fn cumulative_args_pad_commit() -> CommitPlan {
         ),
         operation: Operation::Replace(
             concat!(
-                "#if ENABLE_MULTI_TARGET\n",
+                "#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)\n",
                 "/* Every enabled target must see one rtl_data \
                  layout, so the\n",
                 "   argument cursor below pads out to the largest \
@@ -8863,7 +8863,7 @@ fn cumulative_args_pad_commit() -> CommitPlan {
                 "  /* Quantities of various kinds of registers\n",
                 "     used for the current function's args.  */\n",
                 "  CUMULATIVE_ARGS info;\n",
-                "#if ENABLE_MULTI_TARGET\n",
+                "#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)\n",
                 "  /* gengtype walks the primary's own cursor only; \
                  garbage\n",
                 "     collected members of a secondary's cursor are \
