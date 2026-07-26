@@ -40,6 +40,7 @@ impl Phase for Activation {
             word_size_flip_commit(),
             c_family_backend_commit(config),
             override_abi_format_commit(),
+            init_expanders_commit(),
         ])
     }
 }
@@ -7029,6 +7030,233 @@ fn override_abi_format_commit() -> CommitPlan {
              the target's header context, null for the targets that \
              define none, and allocate_struct_function routes \
              through the active descriptor."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 20: INIT_EXPANDERS reaches the active backend. The macro
+/// is the target's per-function expander setup (aarch64 assigns
+/// init_machine_status there), expanded directly into init_emit and
+/// init_emit_once — under a secondary the primary's definition (or,
+/// for x86, none at all) ran, so cfun->machine stayed unallocated
+/// and the port's set_current_function dereferenced null.
+fn init_expanders_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c20-descriptor-field",
+            concat!(
+                "  void (*x_override_abi_format) (const_tree);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  void (*x_override_abi_format) (const_tree);\n",
+                "\n",
+                "  /* INIT_EXPANDERS, the per-function expander state \
+                 setup a target\n",
+                "     may expand into init_emit; null when the target \
+                 defines none.  */\n",
+                "  void (*x_init_expanders) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c20-descriptor-thunk",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "/* INIT_EXPANDERS is the target's per-function \
+                 expander state setup,\n",
+                "   expanded into init_emit; captured when the target \
+                 defines one.  */\n",
+                "#ifdef INIT_EXPANDERS\n",
+                "static void\n",
+                "backend_init_expanders (void)\n",
+                "{\n",
+                "  INIT_EXPANDERS;\n",
+                "}\n",
+                "#endif\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c20-descriptor-initializer",
+            concat!(
+                "#ifdef OVERRIDE_ABI_FORMAT\n",
+                "  backend_override_abi_format,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifdef OVERRIDE_ABI_FORMAT\n",
+                "  backend_override_abi_format,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "\n",
+                "#ifdef INIT_EXPANDERS\n",
+                "  backend_init_expanders,\n",
+                "#else\n",
+                "  NULL,\n",
+                "#endif\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let emit_include = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p08c20-emit-include",
+            "#include \"tm_p.h\"\n#include \"stringpool.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"tm_p.h\"\n",
+                "#include \"target-backend.h\"\n",
+                "#include \"stringpool.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let init_emit_route = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p08c20-init-emit-route",
+            "#ifdef INIT_EXPANDERS\n  INIT_EXPANDERS;\n#endif\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "  if (this_target_backend->x_init_expanders != NULL)\n",
+                "    this_target_backend->x_init_expanders ();\n",
+                "#else\n",
+                "# ifdef INIT_EXPANDERS\n",
+                "  INIT_EXPANDERS;\n",
+                "# endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let init_emit_once_route = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p08c20-init-emit-once-route",
+            concat!(
+                "#ifdef INIT_EXPANDERS\n",
+                "  /* This is to initialize \
+                 {init|mark|free}_machine_status before the first\n",
+                "     call to push_function_context_to.  This is \
+                 needed by the Chill front\n",
+                "     end which calls push_function_context_to before \
+                 the first call to\n",
+                "     init_function_start.  */\n",
+                "  INIT_EXPANDERS;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* This is to initialize \
+                 {init|mark|free}_machine_status before the first\n",
+                "     call to push_function_context_to.  This is \
+                 needed by the Chill front\n",
+                "     end which calls push_function_context_to before \
+                 the first call to\n",
+                "     init_function_start.  */\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  if (this_target_backend->x_init_expanders != NULL)\n",
+                "    this_target_backend->x_init_expanders ();\n",
+                "#else\n",
+                "# ifdef INIT_EXPANDERS\n",
+                "  INIT_EXPANDERS;\n",
+                "# endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
+            emit_include,
+            init_emit_route,
+            init_emit_once_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_init_expanders.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_init_expanders"),
+                "New function; capture INIT_EXPANDERS when the target \
+                 defines one.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("init_emit"),
+                "Invoke the active backend's capture in a \
+                 multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("init_emit_once"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/20-init-expanders".into(),
+        title: "Capture INIT_EXPANDERS in the backend descriptor"
+            .into(),
+        body: vec![
+            "The macro is the target's per-function expander state \
+             setup, expanded directly into init_emit and \
+             init_emit_once, so under a secondary the primary's \
+             definition ran instead — and x86 defines none, leaving \
+             aarch64's init_machine_status assignment unmade and \
+             cfun->machine null when its set_current_function hook \
+             first dereferenced it. Each descriptor now captures the \
+             macro as a callable inside the target's header context, \
+             null for the targets that define none, and both call \
+             sites route through the active descriptor."
                 .to_string(),
         ],
         transforms: vec![transform],
