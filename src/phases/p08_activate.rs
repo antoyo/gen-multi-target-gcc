@@ -47,6 +47,7 @@ impl Phase for Activation {
             stack_boundary_flip_commit(),
             max_stack_alignment_flip_commit(),
             pointer_regnum_flip_commit(),
+            bool_attr_getters_null_commit(),
         ])
     }
 }
@@ -8318,6 +8319,129 @@ fn pointer_regnum_flip_commit() -> CommitPlan {
              through every alias for a target whose pointers share a \
              register — and the two guarded uses in gen_rtx_REG and \
              dwarf2out test the aliasing at runtime instead."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 27: the boolean attribute getters tolerate targets without
+/// the attribute. Their native stub is hook_int_rtx_1 — always one —
+/// and the descriptor carries null; recog's alternative masks reach
+/// the preferred_for getters whenever the target has `enabled` at
+/// all, so the null must read as the stub's constant, not crash.
+fn bool_attr_getters_null_commit() -> CommitPlan {
+    let null_safe_getters = Edit::Anchored {
+        file: "gcc/insn-attr-ops.h".into(),
+        anchor: Anchor::once(
+            "p08c27-null-safe-getters",
+            concat!(
+                "#define get_attr_enabled \
+                 (this_target_backend->attr_ops.x_get_attr_enabled)\n",
+                "#define get_attr_preferred_for_size \\\n",
+                "  (this_target_backend->attr_ops\
+.x_get_attr_preferred_for_size)\n",
+                "#define get_attr_preferred_for_speed \\\n",
+                "  (this_target_backend->attr_ops\
+.x_get_attr_preferred_for_speed)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* A target without one of the boolean attributes \
+                 stubs its getter\n",
+                "   out as hook_int_rtx_1 and its descriptor carries \
+                 null: recog's\n",
+                "   alternative masks reach the preferred_for \
+                 getters whenever the\n",
+                "   target has the enabled attribute at all, so a \
+                 null capture reads\n",
+                "   as the stub's constant one.  */\n",
+                "inline int\n",
+                "target_backend_get_attr_enabled (rtx_insn *insn)\n",
+                "{\n",
+                "  if (this_target_backend->attr_ops\
+.x_get_attr_enabled == NULL)\n",
+                "    return 1;\n",
+                "  return this_target_backend->attr_ops\
+.x_get_attr_enabled (insn);\n",
+                "}\n",
+                "\n",
+                "inline int\n",
+                "target_backend_get_attr_preferred_for_size \
+                 (rtx_insn *insn)\n",
+                "{\n",
+                "  if (this_target_backend->attr_ops\
+.x_get_attr_preferred_for_size\n",
+                "      == NULL)\n",
+                "    return 1;\n",
+                "  return this_target_backend->attr_ops\n",
+                "    .x_get_attr_preferred_for_size (insn);\n",
+                "}\n",
+                "\n",
+                "inline int\n",
+                "target_backend_get_attr_preferred_for_speed \
+                 (rtx_insn *insn)\n",
+                "{\n",
+                "  if (this_target_backend->attr_ops\
+.x_get_attr_preferred_for_speed\n",
+                "      == NULL)\n",
+                "    return 1;\n",
+                "  return this_target_backend->attr_ops\n",
+                "    .x_get_attr_preferred_for_speed (insn);\n",
+                "}\n",
+                "\n",
+                "#define get_attr_enabled \
+                 target_backend_get_attr_enabled\n",
+                "#define get_attr_preferred_for_size \\\n",
+                "  target_backend_get_attr_preferred_for_size\n",
+                "#define get_attr_preferred_for_speed \\\n",
+                "  target_backend_get_attr_preferred_for_speed\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![null_safe_getters],
+        log: vec![
+            LogEntry::new(
+                "gcc/insn-attr-ops.h",
+                Some("target_backend_get_attr_enabled"),
+                "New function; route get_attr_enabled through it and \
+                 read a null capture as the stub's one.",
+            ),
+            LogEntry::new(
+                "gcc/insn-attr-ops.h",
+                Some("target_backend_get_attr_preferred_for_size"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/insn-attr-ops.h",
+                Some("target_backend_get_attr_preferred_for_speed"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/27-bool-attr-getters".into(),
+        title: "Tolerate absent boolean attributes in the getter \
+                routing"
+            .into(),
+        body: vec![
+            "A target without enabled, preferred_for_size or \
+             preferred_for_speed stubs the getter out as \
+             hook_int_rtx_1 in its own generated header, and its \
+             descriptor carries null. recog's alternative masks \
+             invoke the preferred_for getters whenever the target \
+             has the enabled attribute at all, so under a secondary \
+             with enabled but not preferred_for_speed the routed \
+             call crashed on the null. The three routing macros \
+             become inline wrappers that read a null capture as the \
+             stub's constant one."
                 .to_string(),
         ],
         transforms: vec![transform],
