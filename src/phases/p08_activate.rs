@@ -46,6 +46,7 @@ impl Phase for Activation {
             init_sched_attrs_null_commit(),
             stack_boundary_flip_commit(),
             max_stack_alignment_flip_commit(),
+            pointer_regnum_flip_commit(),
         ])
     }
 }
@@ -7941,6 +7942,374 @@ fn max_stack_alignment_flip_commit() -> CommitPlan {
              that derive from the macro keeps those derivations \
              routed too. The scalar is unsigned, since x86's value \
              is MAX_OFILE_ALIGNMENT, past INT_MAX."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 26: the special register numbers read the active backend.
+/// STACK/FRAME/HARD_FRAME/ARG_POINTER_REGNUM are the primary's
+/// constants throughout host RTL code — init_emit_regs builds the
+/// global pointer rtxes from them, and ira compares elimination
+/// pairs against them. The four join the captured scalars; the
+/// global_rtl enum topology and two derived preprocessor
+/// conditionals, which cannot evaluate runtime scalars, take an
+/// explicit multi-target branch with the aliasing done at runtime.
+fn pointer_regnum_flip_commit() -> CommitPlan {
+    let scalars_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c26-scalars-members",
+            concat!(
+                "  unsigned int (*x_max_stack_alignment) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  unsigned int (*x_max_stack_alignment) (void);\n",
+                "  int (*x_stack_pointer_regnum) (void);\n",
+                "  int (*x_frame_pointer_regnum) (void);\n",
+                "  int (*x_hard_frame_pointer_regnum) (void);\n",
+                "  int (*x_arg_pointer_regnum) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_functions = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c26-capture-functions",
+            concat!(
+                "static unsigned int\n",
+                "scalar_max_stack_alignment (void)\n",
+                "{\n",
+                "  return MAX_STACK_ALIGNMENT;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static unsigned int\n",
+                "scalar_max_stack_alignment (void)\n",
+                "{\n",
+                "  return MAX_STACK_ALIGNMENT;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_stack_pointer_regnum (void)\n",
+                "{\n",
+                "  return STACK_POINTER_REGNUM;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_frame_pointer_regnum (void)\n",
+                "{\n",
+                "  return FRAME_POINTER_REGNUM;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_hard_frame_pointer_regnum (void)\n",
+                "{\n",
+                "  return HARD_FRAME_POINTER_REGNUM;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_arg_pointer_regnum (void)\n",
+                "{\n",
+                "  return ARG_POINTER_REGNUM;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c26-capture-initializer",
+            concat!(
+                "  scalar_max_stack_alignment,\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_max_stack_alignment,\n",
+                "  scalar_stack_pointer_regnum,\n",
+                "  scalar_frame_pointer_regnum,\n",
+                "  scalar_hard_frame_pointer_regnum,\n",
+                "  scalar_arg_pointer_regnum,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c26-flips",
+            concat!(
+                "#undef MAX_STACK_ALIGNMENT\n",
+                "#define MAX_STACK_ALIGNMENT \\\n",
+                "  (mt_active_target_scalars->x_max_stack_alignment \
+                 ())\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef MAX_STACK_ALIGNMENT\n",
+                "#define MAX_STACK_ALIGNMENT \\\n",
+                "  (mt_active_target_scalars->x_max_stack_alignment \
+                 ())\n",
+                "#undef STACK_POINTER_REGNUM\n",
+                "#define STACK_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_stack_pointer_regnum \
+                 ())\n",
+                "#undef FRAME_POINTER_REGNUM\n",
+                "#define FRAME_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_frame_pointer_regnum \
+                 ())\n",
+                "#undef HARD_FRAME_POINTER_REGNUM\n",
+                "#define HARD_FRAME_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars\
+->x_hard_frame_pointer_regnum ())\n",
+                "#undef ARG_POINTER_REGNUM\n",
+                "#define ARG_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_arg_pointer_regnum \
+                 ())\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let global_rtl_topology = Edit::Anchored {
+        file: "gcc/rtl.h".into(),
+        anchor: Anchor::once(
+            "p08c26-global-rtl-topology",
+            concat!(
+                "#if FRAME_POINTER_REGNUM == ARG_POINTER_REGNUM\n",
+                "  GR_ARG_POINTER = GR_FRAME_POINTER,\n",
+                "#endif\n",
+                "#if HARD_FRAME_POINTER_IS_FRAME_POINTER\n",
+                "  GR_HARD_FRAME_POINTER = GR_FRAME_POINTER,\n",
+                "#else\n",
+                "  GR_HARD_FRAME_POINTER,\n",
+                "#endif\n",
+                "#if FRAME_POINTER_REGNUM != ARG_POINTER_REGNUM\n",
+                "#if HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "  GR_ARG_POINTER = GR_HARD_FRAME_POINTER,\n",
+                "#else\n",
+                "  GR_ARG_POINTER,\n",
+                "#endif\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET && !defined IN_TARGET_CODE\n",
+                "/* A multi-target host cannot compare the active \
+                 target's register\n",
+                "   numbers here, so every slot stays distinct; when \
+                 the active\n",
+                "   target's pointers share a register, \
+                 initialization stores one\n",
+                "   rtx through every alias.  */\n",
+                "  GR_HARD_FRAME_POINTER,\n",
+                "  GR_ARG_POINTER,\n",
+                "#else\n",
+                "#if FRAME_POINTER_REGNUM == ARG_POINTER_REGNUM\n",
+                "  GR_ARG_POINTER = GR_FRAME_POINTER,\n",
+                "#endif\n",
+                "#if HARD_FRAME_POINTER_IS_FRAME_POINTER\n",
+                "  GR_HARD_FRAME_POINTER = GR_FRAME_POINTER,\n",
+                "#else\n",
+                "  GR_HARD_FRAME_POINTER,\n",
+                "#endif\n",
+                "#if FRAME_POINTER_REGNUM != ARG_POINTER_REGNUM\n",
+                "#if HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "  GR_ARG_POINTER = GR_HARD_FRAME_POINTER,\n",
+                "#else\n",
+                "  GR_ARG_POINTER,\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let emit_alias_slots = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p08c26-emit-alias-slots",
+            "  arg_pointer_rtx = gen_raw_REG (Pmode, \
+             ARG_POINTER_REGNUM);\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  arg_pointer_rtx = gen_raw_REG (Pmode, \
+                 ARG_POINTER_REGNUM);\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* The multi-target global_rtl keeps every pointer \
+                 slot distinct;\n",
+                "     a target whose pointers share a register must \
+                 still expose one\n",
+                "     rtx through every alias, as the single-target \
+                 enum does.  */\n",
+                "  if (HARD_FRAME_POINTER_IS_FRAME_POINTER)\n",
+                "    hard_frame_pointer_rtx = frame_pointer_rtx;\n",
+                "  if (FRAME_POINTER_REGNUM == ARG_POINTER_REGNUM)\n",
+                "    arg_pointer_rtx = frame_pointer_rtx;\n",
+                "  else if (HARD_FRAME_POINTER_IS_ARG_POINTER)\n",
+                "    arg_pointer_rtx = hard_frame_pointer_rtx;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let emit_arg_pointer_branch = Edit::Anchored {
+        file: "gcc/emit-rtl.cc".into(),
+        anchor: Anchor::once(
+            "p08c26-emit-arg-pointer-branch",
+            concat!(
+                "#if !HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "      if (FRAME_POINTER_REGNUM != ARG_POINTER_REGNUM\n",
+                "\t  && regno == ARG_POINTER_REGNUM)\n",
+                "\treturn arg_pointer_rtx;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "      if (!HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "\t  && FRAME_POINTER_REGNUM != ARG_POINTER_REGNUM\n",
+                "\t  && regno == ARG_POINTER_REGNUM)\n",
+                "\treturn arg_pointer_rtx;\n",
+                "#else\n",
+                "#if !HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "      if (FRAME_POINTER_REGNUM != ARG_POINTER_REGNUM\n",
+                "\t  && regno == ARG_POINTER_REGNUM)\n",
+                "\treturn arg_pointer_rtx;\n",
+                "#endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let dwarf_arg_pointer_branch = Edit::Anchored {
+        file: "gcc/dwarf2out.cc".into(),
+        anchor: Anchor::once(
+            "p08c26-dwarf-arg-pointer-branch",
+            concat!(
+                "#if !HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "\t\t   || REGNO (XEXP (rtl, 0)) == \
+                 ARG_POINTER_REGNUM\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET\n",
+                "\t\t   || (!HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "\t\t       && (REGNO (XEXP (rtl, 0))\n",
+                "\t\t\t   == (unsigned) ARG_POINTER_REGNUM))\n",
+                "#else\n",
+                "#if !HARD_FRAME_POINTER_IS_ARG_POINTER\n",
+                "\t\t   || REGNO (XEXP (rtl, 0)) == \
+                 ARG_POINTER_REGNUM\n",
+                "#endif\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_members,
+            capture_functions,
+            capture_initializer,
+            flips,
+            global_rtl_topology,
+            emit_alias_slots,
+            emit_arg_pointer_branch,
+            dwarf_arg_pointer_branch,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members for the four special register numbers.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_stack_pointer_regnum"),
+                "New function; likewise its three siblings.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the four pointer register numbers through the \
+                 active target's scalars in multi-target host code.",
+            ),
+            LogEntry::new(
+                "gcc/rtl.h",
+                Some("global_rtl_index"),
+                "Keep every pointer slot distinct in a multi-target \
+                 host, where the aliasing conditions are not \
+                 preprocessor constants.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("init_emit_regs"),
+                "Alias the pointer rtxes at runtime for a target \
+                 whose pointers share a register.",
+            ),
+            LogEntry::new(
+                "gcc/emit-rtl.cc",
+                Some("gen_rtx_REG"),
+                "Test the arg pointer aliasing at runtime in a \
+                 multi-target host.",
+            ),
+            LogEntry::new(
+                "gcc/dwarf2out.cc",
+                Some("rtl_for_decl_location"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/26-pointer-regnums".into(),
+        title: "Read the pointer register numbers from the active \
+                backend"
+            .into(),
+        body: vec![
+            "STACK_POINTER_REGNUM, FRAME_POINTER_REGNUM, \
+             HARD_FRAME_POINTER_REGNUM and ARG_POINTER_REGNUM are \
+             the primary's constants throughout host RTL code: \
+             init_emit_regs builds the global pointer rtxes from \
+             them, and the allocators compare elimination pairs \
+             against them. The four join the captured per-target \
+             scalars. Three places evaluate them in preprocessor \
+             conditionals, which cannot call a runtime scalar: the \
+             global_rtl enum keeps every pointer slot distinct in a \
+             multi-target host — with init_emit_regs storing one rtx \
+             through every alias for a target whose pointers share a \
+             register — and the two guarded uses in gen_rtx_REG and \
+             dwarf2out test the aliasing at runtime instead."
                 .to_string(),
         ],
         transforms: vec![transform],
