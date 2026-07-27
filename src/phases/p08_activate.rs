@@ -57,6 +57,7 @@ impl Phase for Activation {
             cumulative_args_init_commit(),
             generator_union_modes_commit(),
             move_cost_flip_commit(),
+            asm_directive_scalars_commit(),
         ])
     }
 }
@@ -10776,6 +10777,173 @@ fn move_cost_flip_commit() -> CommitPlan {
              the ratios carrying their speed argument; the flips \
              sit ahead of the defaults that derive the PIECES \
              bounds, keeping the derivations routed as well."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 37: the assembly directive macros read the active backend.
+/// TYPE_OPERAND_FMT, GLOBAL_ASM_OP and FUNCTION_BOUNDARY are the
+/// primary's in host varasm and tree layout — a secondary's output
+/// carried @function for %function, .globl for .global, and no
+/// function alignment.
+fn asm_directive_scalars_commit() -> CommitPlan {
+    let scalars_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c37-scalars-members",
+            concat!(
+                "  int (*x_set_ratio) (int);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  int (*x_set_ratio) (int);\n",
+                "  const char *(*x_type_operand_fmt) (void);\n",
+                "  const char *(*x_global_asm_op) (void);\n",
+                "  int (*x_function_boundary) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_functions = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c37-capture-functions",
+            concat!(
+                "static int\n",
+                "scalar_set_ratio (int speed)\n",
+                "{\n",
+                "  return SET_RATIO (speed != 0);\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static int\n",
+                "scalar_set_ratio (int speed)\n",
+                "{\n",
+                "  return SET_RATIO (speed != 0);\n",
+                "}\n",
+                "\n",
+                "static const char *\n",
+                "scalar_type_operand_fmt (void)\n",
+                "{\n",
+                "  return TYPE_OPERAND_FMT;\n",
+                "}\n",
+                "\n",
+                "static const char *\n",
+                "scalar_global_asm_op (void)\n",
+                "{\n",
+                "  return GLOBAL_ASM_OP;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_function_boundary (void)\n",
+                "{\n",
+                "  return FUNCTION_BOUNDARY;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c37-capture-initializer",
+            "  scalar_set_ratio,\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_set_ratio,\n",
+                "  scalar_type_operand_fmt,\n",
+                "  scalar_global_asm_op,\n",
+                "  scalar_function_boundary,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c37-flips",
+            concat!(
+                "#undef SET_RATIO\n",
+                "#define SET_RATIO(SPEED) \\\n",
+                "  (mt_active_target_scalars->x_set_ratio ((int) \
+                 (SPEED)))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef SET_RATIO\n",
+                "#define SET_RATIO(SPEED) \\\n",
+                "  (mt_active_target_scalars->x_set_ratio ((int) \
+                 (SPEED)))\n",
+                "#undef TYPE_OPERAND_FMT\n",
+                "#define TYPE_OPERAND_FMT \\\n",
+                "  (mt_active_target_scalars->x_type_operand_fmt ())\n",
+                "#undef GLOBAL_ASM_OP\n",
+                "#define GLOBAL_ASM_OP \
+                 (mt_active_target_scalars->x_global_asm_op ())\n",
+                "#undef FUNCTION_BOUNDARY\n",
+                "#define FUNCTION_BOUNDARY \\\n",
+                "  (mt_active_target_scalars->x_function_boundary ())\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_members,
+            capture_functions,
+            capture_initializer,
+            flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members for TYPE_OPERAND_FMT, GLOBAL_ASM_OP and \
+                 FUNCTION_BOUNDARY.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_type_operand_fmt"),
+                "New function; likewise its two siblings.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route them through the active target's scalars in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/37-asm-directive-scalars".into(),
+        title: "Read the assembly directive macros from the active \
+                backend"
+            .into(),
+        body: vec![
+            "TYPE_OPERAND_FMT, GLOBAL_ASM_OP and FUNCTION_BOUNDARY \
+             are expanded in host varasm and tree layout, so a \
+             secondary's assembly carried the primary's spellings — \
+             @function for %function, .globl for .global — and its \
+             functions lost their alignment, since the primary \
+             aligns functions on bytes. All three join the captured \
+             per-target scalars."
                 .to_string(),
         ],
         transforms: vec![transform],
