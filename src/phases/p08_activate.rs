@@ -3884,8 +3884,13 @@ fn register_constants_commit() -> CommitPlan {
              = REG_ALLOC_ORDER;\n",
         ),
         operation: Operation::Replace(
-            "static int initial_reg_alloc_order[] = REG_ALLOC_ORDER;\n"
-                .to_string(),
+            concat!(
+                "#if !ENABLE_MULTI_TARGET\n",
+                "static int initial_reg_alloc_order[FIRST_PSEUDO_REGISTER] \
+                 = REG_ALLOC_ORDER;\n",
+                "#endif\n",
+            )
+            .to_string(),
         ),
     });
     push_bracket_conversion(&mut edits, "gcc/regrename.cc",
