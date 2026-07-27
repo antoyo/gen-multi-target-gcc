@@ -53,6 +53,7 @@ impl Phase for Activation {
             initial_elimination_offset_commit(),
             constraint_ops_commit(),
             pmode_flip_commit(),
+            addressing_classes_commit(),
         ])
     }
 }
@@ -9427,6 +9428,380 @@ fn pmode_flip_commit() -> CommitPlan {
              a 64-bit target and could not reload them. Since the \
              primary's definitions are already runtime expressions, \
              no host use requires a translation-time constant."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 33: the addressing register classes read the active
+/// backend. addresses.h unifies the base and index class macros as
+/// host inlines over the primary's definitions, and
+/// REGNO_OK_FOR_INDEX_P is used raw — LRA judged every address
+/// against x86's base and index classes and could reload none. The
+/// descriptor captures four entry points through addresses.h itself
+/// compiled in the target's context.
+fn addressing_classes_commit() -> CommitPlan {
+    let descriptor_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c33-descriptor-fields",
+            concat!(
+                "  const struct mt_constraint_ops *constraint_ops;\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  const struct mt_constraint_ops *constraint_ops;\n",
+                "\n",
+                "  /* The addressing register class queries \
+                 (addresses.h), with\n",
+                "     register classes and rtx codes carried as \
+                 integers.  */\n",
+                "  int (*x_base_reg_class) (machine_mode, \
+                 addr_space_t, int, int,\n",
+                "\t\t\t   rtx_insn *);\n",
+                "  int (*x_index_reg_class) (rtx_insn *);\n",
+                "  bool (*x_ok_for_base_p_1) (unsigned int, \
+                 machine_mode,\n",
+                "\t\t\t     addr_space_t, int, int, rtx_insn *);\n",
+                "  bool (*x_regno_ok_for_index_p) (unsigned int);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c33-descriptor-include",
+            "#include \"tm-preds-ops.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"tm-preds-ops.h\"\n",
+                "#include \"addresses.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_adapters = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c33-descriptor-adapters",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "/* The addressing register class queries, captured \
+                 through\n",
+                "   addresses.h compiled in this target's own header \
+                 context.  */\n",
+                "\n",
+                "static int\n",
+                "backend_base_reg_class (machine_mode mode, \
+                 addr_space_t as,\n",
+                "\t\t\tint outer_code, int index_code,\n",
+                "\t\t\trtx_insn *insn)\n",
+                "{\n",
+                "  return (int) base_reg_class (mode, as, (enum \
+                 rtx_code) outer_code,\n",
+                "\t\t\t       (enum rtx_code) index_code, insn);\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "backend_index_reg_class (rtx_insn *insn)\n",
+                "{\n",
+                "  return (int) index_reg_class (insn);\n",
+                "}\n",
+                "\n",
+                "static bool\n",
+                "backend_ok_for_base_p_1 (unsigned int regno, \
+                 machine_mode mode,\n",
+                "\t\t\t addr_space_t as, int outer_code,\n",
+                "\t\t\t int index_code, rtx_insn *insn)\n",
+                "{\n",
+                "  return ok_for_base_p_1 (regno, mode, as,\n",
+                "\t\t\t  (enum rtx_code) outer_code,\n",
+                "\t\t\t  (enum rtx_code) index_code, insn);\n",
+                "}\n",
+                "\n",
+                "static bool\n",
+                "backend_regno_ok_for_index_p (unsigned int regno)\n",
+                "{\n",
+                "  return REGNO_OK_FOR_INDEX_P (regno);\n",
+                "}\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c33-descriptor-initializer",
+            "  &backend_constraint_ops,\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  &backend_constraint_ops,\n",
+                "\n",
+                "  backend_base_reg_class,\n",
+                "  backend_index_reg_class,\n",
+                "  backend_ok_for_base_p_1,\n",
+                "  backend_regno_ok_for_index_p,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let base_class_route = Edit::Anchored {
+        file: "gcc/addresses.h".into(),
+        anchor: Anchor::once(
+            "p08c33-base-class-route",
+            concat!(
+                "{\n",
+                "#ifdef INSN_BASE_REG_CLASS\n",
+                "  return INSN_BASE_REG_CLASS (insn);\n",
+                "#else\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "{\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (IN_TARGET_CODE)\n",
+                "  return ((enum reg_class)\n",
+                "\t  this_target_backend->x_base_reg_class (mode, \
+                 as,\n",
+                "\t\t\t\t\t\t (int) outer_code,\n",
+                "\t\t\t\t\t\t (int) index_code,\n",
+                "\t\t\t\t\t\t insn));\n",
+                "#else\n",
+                "#ifdef INSN_BASE_REG_CLASS\n",
+                "  return INSN_BASE_REG_CLASS (insn);\n",
+                "#else\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let base_class_route_end = Edit::Anchored {
+        file: "gcc/addresses.h".into(),
+        anchor: Anchor::once(
+            "p08c33-base-class-route-end",
+            concat!(
+                "  return BASE_REG_CLASS;\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  return BASE_REG_CLASS;\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let index_class_route = Edit::Anchored {
+        file: "gcc/addresses.h".into(),
+        anchor: Anchor::once(
+            "p08c33-index-class-route",
+            concat!(
+                "{\n",
+                "#ifdef INSN_INDEX_REG_CLASS\n",
+                "  return INSN_INDEX_REG_CLASS (insn);\n",
+                "#else\n",
+                "  return INDEX_REG_CLASS;\n",
+                "#endif\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "{\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (IN_TARGET_CODE)\n",
+                "  return ((enum reg_class)\n",
+                "\t  this_target_backend->x_index_reg_class \
+                 (insn));\n",
+                "#else\n",
+                "#ifdef INSN_INDEX_REG_CLASS\n",
+                "  return INSN_INDEX_REG_CLASS (insn);\n",
+                "#else\n",
+                "  return INDEX_REG_CLASS;\n",
+                "#endif\n",
+                "#endif\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ok_for_base_route = Edit::Anchored {
+        file: "gcc/addresses.h".into(),
+        anchor: Anchor::once(
+            "p08c33-ok-for-base-route",
+            concat!(
+                "{\n",
+                "#ifdef REGNO_OK_FOR_INSN_BASE_P\n",
+                "  return REGNO_OK_FOR_INSN_BASE_P (regno, insn);\n",
+                "#else\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "{\n",
+                "#if ENABLE_MULTI_TARGET && !defined \
+                 (IN_TARGET_CODE)\n",
+                "  return this_target_backend->x_ok_for_base_p_1 \
+                 (regno, mode, as,\n",
+                "\t\t\t\t\t\t (int) outer_code,\n",
+                "\t\t\t\t\t\t (int) index_code,\n",
+                "\t\t\t\t\t\t insn);\n",
+                "#else\n",
+                "#ifdef REGNO_OK_FOR_INSN_BASE_P\n",
+                "  return REGNO_OK_FOR_INSN_BASE_P (regno, insn);\n",
+                "#else\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let ok_for_base_route_end = Edit::Anchored {
+        file: "gcc/addresses.h".into(),
+        anchor: Anchor::once(
+            "p08c33-ok-for-base-route-end",
+            concat!(
+                "  return REGNO_OK_FOR_BASE_P (regno);\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  return REGNO_OK_FOR_BASE_P (regno);\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "#endif\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let index_p_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c33-index-p-flip",
+            concat!(
+                "#undef FUNCTION_MODE\n",
+                "#define FUNCTION_MODE \\\n",
+                "  (scalar_int_mode ((scalar_int_mode::from_int) \\\n",
+                "\t\t    mt_active_target_scalars->x_function_mode \
+                 ()))\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef FUNCTION_MODE\n",
+                "#define FUNCTION_MODE \\\n",
+                "  (scalar_int_mode ((scalar_int_mode::from_int) \\\n",
+                "\t\t    mt_active_target_scalars->x_function_mode \
+                 ()))\n",
+                "#undef REGNO_OK_FOR_INDEX_P\n",
+                "#define REGNO_OK_FOR_INDEX_P(REGNO) \\\n",
+                "  (this_target_backend->x_regno_ok_for_index_p \
+                 (REGNO))\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_fields,
+            descriptor_include,
+            descriptor_adapters,
+            descriptor_initializer,
+            base_class_route,
+            base_class_route_end,
+            index_class_route,
+            ok_for_base_route,
+            ok_for_base_route_end,
+            index_p_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members for the addressing register class \
+                 queries.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_base_reg_class"),
+                "New function; likewise its three siblings, captured \
+                 through addresses.h in the target's context.",
+            ),
+            LogEntry::new(
+                "gcc/addresses.h",
+                Some("base_reg_class"),
+                "Route through the active backend in a multi-target \
+                 host; likewise index_reg_class and \
+                 ok_for_base_p_1.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route REGNO_OK_FOR_INDEX_P through the active \
+                 backend in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/33-addressing-classes".into(),
+        title: "Read the addressing register classes from the active \
+                backend"
+            .into(),
+        body: vec![
+            "addresses.h unifies the base and index register class \
+             macros as host inline code over the primary's \
+             definitions, and REGNO_OK_FOR_INDEX_P is used raw in \
+             several passes, so LRA judged every address of a \
+             secondary's code against the primary's classes and \
+             register numbers and could reload none of them. The \
+             descriptor captures the three addresses.h wrappers — \
+             compiled once per target inside its own header \
+             context, where the macro maze resolves natively — and \
+             the index predicate beside them, with register classes \
+             and rtx codes carried as integers across the surface."
                 .to_string(),
         ],
         transforms: vec![transform],
