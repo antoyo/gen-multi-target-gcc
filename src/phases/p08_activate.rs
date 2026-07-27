@@ -55,6 +55,7 @@ impl Phase for Activation {
             pmode_flip_commit(),
             addressing_classes_commit(),
             cumulative_args_init_commit(),
+            generator_union_modes_commit(),
         ])
     }
 }
@@ -10175,5 +10176,347 @@ backend_init_cumulative_libcall_args (void *cum, int outmode, rtx fun,
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 35: the generator programs number modes in the union.
+/// genemit's byte-encoded rtl templates carry raw mode numbers, but
+/// the generators ran against the host's or their target's own
+/// insn-modes.h and min tables while the compiler proper numbers
+/// modes in the union — the decoder built a stack adjustment whose
+/// PLUS carried another target's mode. genmodes-merge grows -m,
+/// emitting a target's generator-facing min tables at the union
+/// numbering, and every generator build gets the union headers.
+fn generator_union_modes_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-doc", r##"   With -h the tool emits the union insn-modes.h, with -i the
+   matching insn-modes-inline.h, and with -d <target> the value
+   tables of one target at the union numbering (mode-tables.h);
+   without a flag, a report of the union.
+
+   Usage: genmodes-merge [-h|-i|-d <target>] <name>=<dump> ...  */
+"##),
+            operation: Operation::Replace(r##"   With -h the tool emits the union insn-modes.h, with -i the
+   matching insn-modes-inline.h, with -d <target> the value
+   tables of one target at the union numbering (mode-tables.h),
+   and with -m <target> the generator-facing min-insn-modes.cc of
+   one target at the union numbering;
+   without a flag, a report of the union.
+
+   Usage: genmodes-merge [-h|-i|-d <target>|-m <target>]
+     <name>=<dump> ...  */
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-emitters", r##"/* Emit the value tables of the target named TARGET_NAME at the union
+   mode numbering, as a mode_tables instance.  */
+"##),
+            operation: Operation::Replace(r##"/* Row producers and emission for -m: the generator-facing
+   min-insn-modes.cc of one target at the union numbering.  */
+
+static std::string
+name_row (size_t i, size_t)
+{
+  return "\"" + union_modes[i].name + "\"";
+}
+
+static std::string
+class_row (size_t i, size_t)
+{
+  return mode_class_names[union_modes[i].cl];
+}
+
+/* Emit one standalone array of the union min tables: DECLARATION
+   carries the type and name, with one row per union mode from ROW and
+   absent-mode rows filled with FILLER.  A null FILLER marks a row
+   producer that is defined for every union mode.  */
+
+static void
+emit_min_table (const char *declaration, size_t target,
+		const char *filler, std::string (*row) (size_t, size_t))
+{
+  printf ("%s[NUM_MACHINE_MODES] =\n{\n", declaration);
+  for (size_t i = 0; i < union_modes.size (); i++)
+    {
+      std::string text;
+      if (filler == NULL || union_modes[i].per_target[target].present)
+	text = row (i, target);
+      else
+	text = filler;
+      printf ("  %s,\t\t/* %s */\n", text.c_str (),
+	      union_modes[i].name.c_str ());
+    }
+  printf ("};\n\n");
+}
+
+/* Emit the min-insn-modes.cc of the target named TARGET_NAME at the
+   union mode numbering: the shape genmodes -m emits, with the union's
+   indexes and the target's own values, so that the generator programs
+   that build a target's code number modes exactly as the compiler
+   proper does.  */
+
+static void
+emit_min_tables (const std::string &target_name)
+{
+  size_t target = target_names.size ();
+  for (size_t i = 0; i < target_names.size (); i++)
+    if (target_names[i] == target_name)
+      target = i;
+  if (target == target_names.size ())
+    fatal ("%s is not one of the dumped targets", target_name.c_str ());
+
+  printf ("/* Generated automatically by genmodes-merge from the mode"
+	  " tables of:");
+  for (size_t i = 0; i < target_names.size (); i++)
+    printf (" %s", target_names[i].c_str ());
+  printf (".\n   The generator-facing tables of target %s at the union"
+	  " mode\n   numbering.  */\n\n", target_name.c_str ());
+  printf ("#include \"bconfig.h\"\n"
+	  "#include \"system.h\"\n"
+	  "#include \"coretypes.h\"\n\n");
+  printf ("#define CONST_MODE_WIDER const\n"
+	  "#define CONST_MODE_INNER const\n"
+	  "#define CONST_MODE_NARROWEST const\n\n");
+
+  emit_min_table ("const char *const mode_name", target, NULL, name_row);
+  emit_min_table ("const unsigned char mode_class", target, NULL,
+		  class_row);
+  std::string nunits_filler = poly_row (1);
+  emit_min_table ("poly_uint16 mode_nunits", target,
+		  nunits_filler.c_str (), nunits_row);
+  emit_min_table ("CONST_MODE_WIDER unsigned short mode_next", target,
+		  "E_VOIDmode", next_row);
+  emit_min_table ("CONST_MODE_WIDER unsigned short mode_wider", target,
+		  "E_VOIDmode", wider_row);
+  emit_min_table ("CONST_MODE_WIDER unsigned short mode_2xwider", target,
+		  "E_VOIDmode", wider_2x_row);
+  emit_min_table ("CONST_MODE_INNER unsigned short mode_inner", target,
+		  "E_VOIDmode", inner_row);
+
+  printf ("CONST_MODE_NARROWEST unsigned short "
+	  "class_narrowest_mode[MAX_MODE_CLASS] =\n{\n");
+  for (int cl = 0; cl < MAX_MODE_CLASS; cl++)
+    {
+      std::string narrowest = "-";
+      for (size_t i = 0; i < union_modes.size (); i++)
+	if (union_modes[i].cl == cl
+	    && union_modes[i].per_target[target].present)
+	  {
+	    narrowest = union_modes[i].name;
+	    break;
+	  }
+      printf ("  %s,\t\t/* %s */\n",
+	      mode_reference (narrowest).c_str (), mode_class_names[cl]);
+    }
+  printf ("};\n");
+}
+
+/* Emit the value tables of the target named TARGET_NAME at the union
+   mode numbering, as a mode_tables instance.  */
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-decl", r##"  std::string core_target;
+"##),
+            operation: Operation::Replace(r##"  std::string core_target;
+  std::string min_target;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-branch", r##"  else if (argc > 2 && !strcmp (argv[1], "-c"))
+    {
+      core_target = argv[2];
+      first_argument = 3;
+    }
+"##),
+            operation: Operation::Replace(r##"  else if (argc > 2 && !strcmp (argv[1], "-c"))
+    {
+      core_target = argv[2];
+      first_argument = 3;
+    }
+  else if (argc > 2 && !strcmp (argv[1], "-m"))
+    {
+      min_target = argv[2];
+      first_argument = 3;
+    }
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-usage", r##"    fatal ("usage: %s [-h|-i|-d <target>|-c <target>] <name>=<dump> ...",
+	   progname);
+"##),
+            operation: Operation::Replace(r##"    fatal ("usage: %s [-h|-i|-d <target>|-c <target>|-m <target>]"
+	   " <name>=<dump> ...", progname);
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/genmodes-merge.cc".into(),
+            anchor: Anchor::once("p08c35-dispatch", r##"  if (emit_header || emit_inline || !tables_target.empty ()
+      || !core_target.empty ())
+    {
+      if (emit_header)
+	emit_union_header ();
+      else if (emit_inline)
+	emit_union_inline_header ();
+      else if (!core_target.empty ())
+	emit_core_tables (core_target);
+      else
+	emit_target_tables (tables_target);
+"##),
+            operation: Operation::Replace(r##"  if (emit_header || emit_inline || !tables_target.empty ()
+      || !core_target.empty () || !min_target.empty ())
+    {
+      if (emit_header)
+	emit_union_header ();
+      else if (emit_inline)
+	emit_union_inline_header ();
+      else if (!core_target.empty ())
+	emit_core_tables (core_target);
+      else if (!min_target.empty ())
+	emit_min_tables (min_target);
+      else
+	emit_target_tables (tables_target);
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-host-min", r##"s-modes-m: build/genmodes$(build_exeext)
+	$(RUN_GEN) build/genmodes$(build_exeext) -m $(mt_poly_flag) \
+	  > tmp-min-modes.cc
+"##),
+            operation: Operation::Replace(r##"s-modes-m: build/genmodes$(build_exeext) \
+  $(if $(multi_target_tags),$(mt_mode_dumps) \
+    build/genmodes-merge$(build_exeext))
+	$(if $(multi_target_tags),$(RUN_GEN) \
+	  build/genmodes-merge$(build_exeext) -m \
+	  $(firstword $(multi_target_tags)) \
+	  $(mt_dump_arguments),$(RUN_GEN) \
+	  build/genmodes$(build_exeext) -m $(mt_poly_flag)) \
+	  > tmp-min-modes.cc
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-tag-min", r##"$(multi_target_tags:%=mt-%/min-insn-modes.cc): mt-%/min-insn-modes.cc: \
+  build/mt-%/genmodes$(build_exeext) mt-poly-coeffs
+	$(RUN_GEN) build/mt-$*/genmodes$(build_exeext) -m \
+	  $(mt_poly_flag) > tmp-mt-$*-min-modes.cc
+"##),
+            operation: Operation::Replace(r##"$(multi_target_tags:%=mt-%/min-insn-modes.cc): mt-%/min-insn-modes.cc: \
+  $(mt_mode_dumps) build/genmodes-merge$(build_exeext)
+	$(RUN_GEN) build/genmodes-merge$(build_exeext) -m $* \
+	  $(mt_dump_arguments) > tmp-mt-$*-min-modes.cc
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::all("p08c35-build-includes", r##"	$(COMPILER_FOR_BUILD) -c $(BUILD_COMPILERFLAGS) -I mt-$* \
+"##, 23),
+            operation: Operation::Replace(r##"	$(COMPILER_FOR_BUILD) -c $(BUILD_COMPILERFLAGS) -I mt-union \
+	  -I mt-$* \
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-build-cppflags", r##"BUILD_CPPFLAGS= -I. -I$(@D) -I$(srcdir) -I$(srcdir)/$(@D) \
+"##),
+            operation: Operation::Replace(r##"BUILD_CPPFLAGS= $(if $(multi_target_tags),-I mt-union) \
+		-I. -I$(@D) -I$(srcdir) -I$(srcdir)/$(@D) \
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-ctx-prereq", r##"mt_context_prerequisites = mt-%/tm.h mt-%/options.h \
+  mt-%/mt-options-pad.h \
+  mt-%/insn-constants.h mt-%/insn-modes.h mt-%/insn-modes-inline.h \
+"##),
+            operation: Operation::Replace(r##"mt_context_prerequisites = mt-%/tm.h mt-%/options.h \
+  mt-%/mt-options-pad.h \
+  mt-union/insn-modes.h mt-union/insn-modes-inline.h \
+  mt-%/insn-constants.h mt-%/insn-modes.h mt-%/insn-modes-inline.h \
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("emit_min_tables"),
+                "New function, with emit_min_table and the name and \
+                 class rows; emit a target's generator-facing min \
+                 tables at the union numbering under a new -m flag.",
+            ),
+            LogEntry::new(
+                "gcc/genmodes-merge.cc",
+                Some("main"),
+                "Accept -m.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("s-modes-m"),
+                "In a multi-target build, generate the host \
+                 min-insn-modes.cc from the merge at the union \
+                 numbering, with the primary target's values.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/min-insn-modes.cc"),
+                "Generate it from the merge, likewise.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("BUILD_CPPFLAGS"),
+                "Resolve insn-modes.h to the union headers in every \
+                 generator compile of a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_context_prerequisites"),
+                "Depend on the union headers.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/35-generator-union-modes".into(),
+        title: "Number modes in the union throughout the generators"
+            .into(),
+        body: vec![
+            "genemit compresses rtl templates into byte encodings \
+             that carry raw mode numbers, and the expander decodes \
+             them at run time, so the generators and the compiler \
+             proper must agree on the numbering. They did not: the \
+             compiler numbers modes in the union of the enabled \
+             targets, while each generator ran against the host's \
+             or its own target's insn-modes.h and min tables — a \
+             secondary's stack adjustment decoded with another \
+             target's mode, and only the habit of ending common \
+             expanders in C bodies had hidden the same skew in the \
+             primary's own encodings. genmodes-merge now emits, \
+             under a new -m flag, a target's generator-facing min \
+             tables at the union numbering — the union's indexes, \
+             the target's own values and link chains — and every \
+             generator build resolves insn-modes.h to the union \
+             headers: the host's through BUILD_CPPFLAGS and its \
+             min-insn-modes.cc regenerated from the merge, each \
+             secondary's through its build rules. Symbolically \
+             generated code is unaffected; the numbering is what \
+             changes hands."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![
+            "there should be no space before a left square bracket",
+            "dot, space, space, end of comment",
+        ],
     }
 }
