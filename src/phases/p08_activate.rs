@@ -10806,6 +10806,7 @@ fn asm_directive_scalars_commit() -> CommitPlan {
                 "  const char *(*x_type_operand_fmt) (void);\n",
                 "  const char *(*x_global_asm_op) (void);\n",
                 "  int (*x_function_boundary) (void);\n",
+                "  void (*x_asm_output_align) (FILE *, int);\n",
                 "};\n",
             )
             .to_string(),
@@ -10849,6 +10850,16 @@ fn asm_directive_scalars_commit() -> CommitPlan {
                 "{\n",
                 "  return FUNCTION_BOUNDARY;\n",
                 "}\n",
+                "\n",
+                "/* The directive's operand convention is the \
+                 target's own: some\n",
+                "   ports write a byte count, others the power of \
+                 two.  */\n",
+                "static void\n",
+                "scalar_asm_output_align (FILE *file, int align_log)\n",
+                "{\n",
+                "  ASM_OUTPUT_ALIGN (file, align_log);\n",
+                "}\n",
             )
             .to_string(),
         ),
@@ -10866,6 +10877,7 @@ fn asm_directive_scalars_commit() -> CommitPlan {
                 "  scalar_type_operand_fmt,\n",
                 "  scalar_global_asm_op,\n",
                 "  scalar_function_boundary,\n",
+                "  scalar_asm_output_align,\n",
                 "};\n",
             )
             .to_string(),
@@ -10898,6 +10910,10 @@ fn asm_directive_scalars_commit() -> CommitPlan {
                 "#undef FUNCTION_BOUNDARY\n",
                 "#define FUNCTION_BOUNDARY \\\n",
                 "  (mt_active_target_scalars->x_function_boundary ())\n",
+                "#undef ASM_OUTPUT_ALIGN\n",
+                "#define ASM_OUTPUT_ALIGN(FILE, LOG) \\\n",
+                "  (mt_active_target_scalars->x_asm_output_align \
+                 ((FILE), (LOG)))\n",
             )
             .to_string(),
         ),
@@ -10914,13 +10930,13 @@ fn asm_directive_scalars_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/register-tables.h",
                 Some("mt_target_scalars"),
-                "New members for TYPE_OPERAND_FMT, GLOBAL_ASM_OP and \
-                 FUNCTION_BOUNDARY.",
+                "New members for TYPE_OPERAND_FMT, GLOBAL_ASM_OP, \
+                 FUNCTION_BOUNDARY and ASM_OUTPUT_ALIGN.",
             ),
             LogEntry::new(
                 "gcc/target-register-tables.cc",
                 Some("scalar_type_operand_fmt"),
-                "New function; likewise its two siblings.",
+                "New function; likewise its three siblings.",
             ),
             LogEntry::new(
                 "gcc/defaults.h",
@@ -10942,8 +10958,10 @@ fn asm_directive_scalars_commit() -> CommitPlan {
              secondary's assembly carried the primary's spellings — \
              @function for %function, .globl for .global — and its \
              functions lost their alignment, since the primary \
-             aligns functions on bytes. All three join the captured \
-             per-target scalars."
+             aligns functions on bytes — and ASM_OUTPUT_ALIGN wrote \
+             the primary's operand convention, a byte count where \
+             the secondary's assembler reads a power of two. All \
+             four join the captured per-target scalars."
                 .to_string(),
         ],
         transforms: vec![transform],
