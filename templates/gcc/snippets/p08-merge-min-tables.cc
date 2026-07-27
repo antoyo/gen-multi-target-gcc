@@ -61,10 +61,6 @@ emit_min_tables (const std::string &target_name)
   printf ("#include \"bconfig.h\"\n"
 	  "#include \"system.h\"\n"
 	  "#include \"coretypes.h\"\n\n");
-  printf ("#define CONST_MODE_WIDER const\n"
-	  "#define CONST_MODE_INNER const\n"
-	  "#define CONST_MODE_NARROWEST const\n\n");
-
   emit_min_table ("const char *const mode_name", target, NULL, name_row);
   emit_min_table ("const unsigned char mode_class", target, NULL,
 		  class_row);
