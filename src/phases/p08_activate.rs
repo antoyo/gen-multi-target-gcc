@@ -9484,6 +9484,7 @@ fn addressing_classes_commit() -> CommitPlan {
         operation: Operation::Replace(
             concat!(
                 "#include \"tm-preds-ops.h\"\n",
+                "#include \"regs.h\"\n",
                 "#include \"addresses.h\"\n",
             )
             .to_string(),
