@@ -56,6 +56,7 @@ impl Phase for Activation {
             addressing_classes_commit(),
             cumulative_args_init_commit(),
             generator_union_modes_commit(),
+            move_cost_flip_commit(),
         ])
     }
 }
@@ -10553,5 +10554,221 @@ $(multi_target_tags:%=build/mt-%/min-insn-modes.o): \
             "there should be no space before a left square bracket",
             "dot, space, space, end of comment",
         ],
+    }
+}
+
+/// Commit 36: the block-move cost macros read the active backend.
+/// MOVE_MAX and the RATIO family on the primary read its own cost
+/// tables — under a secondary the inliner's size estimates
+/// dereferenced them and crashed. All join the captured scalars,
+/// with the ratios carrying their speed argument.
+fn move_cost_flip_commit() -> CommitPlan {
+    let scalars_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c36-scalars-members",
+            concat!(
+                "  int (*x_arg_pointer_regnum) (void);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  int (*x_arg_pointer_regnum) (void);\n",
+                "  int (*x_move_max) (void);\n",
+                "  int (*x_move_max_pieces) (void);\n",
+                "  int (*x_store_max_pieces) (void);\n",
+                "  int (*x_compare_max_pieces) (void);\n",
+                "  int (*x_move_ratio) (int);\n",
+                "  int (*x_clear_ratio) (int);\n",
+                "  int (*x_set_ratio) (int);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_functions = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c36-capture-functions",
+            concat!(
+                "static int\n",
+                "scalar_arg_pointer_regnum (void)\n",
+                "{\n",
+                "  return ARG_POINTER_REGNUM;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static int\n",
+                "scalar_arg_pointer_regnum (void)\n",
+                "{\n",
+                "  return ARG_POINTER_REGNUM;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_move_max (void)\n",
+                "{\n",
+                "  return MOVE_MAX;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_move_max_pieces (void)\n",
+                "{\n",
+                "  return MOVE_MAX_PIECES;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_store_max_pieces (void)\n",
+                "{\n",
+                "  return STORE_MAX_PIECES;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_compare_max_pieces (void)\n",
+                "{\n",
+                "  return COMPARE_MAX_PIECES;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_move_ratio (int speed)\n",
+                "{\n",
+                "  return MOVE_RATIO (speed != 0);\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_clear_ratio (int speed)\n",
+                "{\n",
+                "  return CLEAR_RATIO (speed != 0);\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_set_ratio (int speed)\n",
+                "{\n",
+                "  return SET_RATIO (speed != 0);\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c36-capture-initializer",
+            "  scalar_arg_pointer_regnum,\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_arg_pointer_regnum,\n",
+                "  scalar_move_max,\n",
+                "  scalar_move_max_pieces,\n",
+                "  scalar_store_max_pieces,\n",
+                "  scalar_compare_max_pieces,\n",
+                "  scalar_move_ratio,\n",
+                "  scalar_clear_ratio,\n",
+                "  scalar_set_ratio,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c36-flips",
+            concat!(
+                "#undef ARG_POINTER_REGNUM\n",
+                "#define ARG_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_arg_pointer_regnum \
+                 ())\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef ARG_POINTER_REGNUM\n",
+                "#define ARG_POINTER_REGNUM \\\n",
+                "  (mt_active_target_scalars->x_arg_pointer_regnum \
+                 ())\n",
+                "#undef MOVE_MAX\n",
+                "#define MOVE_MAX (mt_active_target_scalars->x_move_max \
+                 ())\n",
+                "#undef MOVE_MAX_PIECES\n",
+                "#define MOVE_MAX_PIECES \\\n",
+                "  (mt_active_target_scalars->x_move_max_pieces ())\n",
+                "#undef STORE_MAX_PIECES\n",
+                "#define STORE_MAX_PIECES \\\n",
+                "  (mt_active_target_scalars->x_store_max_pieces ())\n",
+                "#undef COMPARE_MAX_PIECES\n",
+                "#define COMPARE_MAX_PIECES \\\n",
+                "  (mt_active_target_scalars->x_compare_max_pieces \
+                 ())\n",
+                "#undef MOVE_RATIO\n",
+                "#define MOVE_RATIO(SPEED) \\\n",
+                "  (mt_active_target_scalars->x_move_ratio ((int) \
+                 (SPEED)))\n",
+                "#undef CLEAR_RATIO\n",
+                "#define CLEAR_RATIO(SPEED) \\\n",
+                "  (mt_active_target_scalars->x_clear_ratio ((int) \
+                 (SPEED)))\n",
+                "#undef SET_RATIO\n",
+                "#define SET_RATIO(SPEED) \\\n",
+                "  (mt_active_target_scalars->x_set_ratio ((int) \
+                 (SPEED)))\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_members,
+            capture_functions,
+            capture_initializer,
+            flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members for MOVE_MAX, the PIECES bounds and the \
+                 RATIO family.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_move_max"),
+                "New function; likewise its six siblings.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route them through the active target's scalars in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/36-move-cost-scalars".into(),
+        title: "Read the block-move cost macros from the active \
+                backend"
+            .into(),
+        body: vec![
+            "MOVE_MAX, the MAX_PIECES bounds and the MOVE, CLEAR and \
+             SET ratios on the primary read its own tuning cost \
+             tables, so under a secondary the inliner's size \
+             estimates dereferenced another target's table pointer \
+             and crashed. All join the captured per-target scalars, \
+             the ratios carrying their speed argument; the flips \
+             sit ahead of the defaults that derive the PIECES \
+             bounds, keeping the derivations routed as well."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
