@@ -9922,7 +9922,7 @@ fn cumulative_args_init_commit() -> CommitPlan {
 "##),
             operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
   this_target_backend->x_init_cumulative_incoming_args
-    (&all->args_so_far_v, fntype, NULL_RTX, fndecl);
+    (&all->args_so_far_v, fntype, NULL_RTX, current_function_decl);
 #else
 #ifdef INIT_CUMULATIVE_INCOMING_ARGS
   INIT_CUMULATIVE_INCOMING_ARGS (all->args_so_far_v, fntype, NULL_RTX);
