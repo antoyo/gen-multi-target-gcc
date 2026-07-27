@@ -54,6 +54,7 @@ impl Phase for Activation {
             constraint_ops_commit(),
             pmode_flip_commit(),
             addressing_classes_commit(),
+            cumulative_args_init_commit(),
         ])
     }
 }
@@ -9803,6 +9804,372 @@ fn addressing_classes_commit() -> CommitPlan {
              context, where the macro maze resolves natively — and \
              the index predicate beside them, with register classes \
              and rtx codes carried as integers across the surface."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 34: the argument cursors host code holds read the active
+/// backend. INIT_CUMULATIVE_ARGS is the primary's macro over locals
+/// of the primary's own CUMULATIVE_ARGS type, so a secondary's hooks
+/// read another layout — function_arg pushed register arguments to
+/// the stack and the prologue keyed off garbage. The descriptor
+/// captures the init family, and every host cursor pads to the
+/// largest enabled target.
+fn cumulative_args_init_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/calls.cc".into(),
+            anchor: Anchor::all("p08c34-decl-0", r##"  CUMULATIVE_ARGS args_so_far_v;
+  cumulative_args_t args_so_far;
+"##, 2),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  /* The active target's cursor may be larger than the primary's.  */
+  union
+  {
+    CUMULATIVE_ARGS args_so_far_v;
+    char mt_args_so_far_pad[MT_MAX_CUMULATIVE_ARGS_SIZE];
+  };
+#else
+  CUMULATIVE_ARGS args_so_far_v;
+#endif
+  cumulative_args_t args_so_far;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/dse.cc".into(),
+            anchor: Anchor::once("p08c34-decl-1", r##"  CUMULATIVE_ARGS args_so_far_v;
+  cumulative_args_t args_so_far;
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  /* The active target's cursor may be larger than the primary's.  */
+  union
+  {
+    CUMULATIVE_ARGS args_so_far_v;
+    char mt_args_so_far_pad[MT_MAX_CUMULATIVE_ARGS_SIZE];
+  };
+#else
+  CUMULATIVE_ARGS args_so_far_v;
+#endif
+  cumulative_args_t args_so_far;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/var-tracking.cc".into(),
+            anchor: Anchor::once("p08c34-decl-2", r##"  CUMULATIVE_ARGS args_so_far_v;
+  cumulative_args_t args_so_far;
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  /* The active target's cursor may be larger than the primary's.  */
+  union
+  {
+    CUMULATIVE_ARGS args_so_far_v;
+    char mt_args_so_far_pad[MT_MAX_CUMULATIVE_ARGS_SIZE];
+  };
+#else
+  CUMULATIVE_ARGS args_so_far_v;
+#endif
+  cumulative_args_t args_so_far;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/function.cc".into(),
+            anchor: Anchor::once("p08c34-decl-3", r##"  CUMULATIVE_ARGS args_so_far_v;
+  cumulative_args_t args_so_far;
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  /* The active target's cursor may be larger than the primary's.  */
+  union
+  {
+    CUMULATIVE_ARGS args_so_far_v;
+    char mt_args_so_far_pad[MT_MAX_CUMULATIVE_ARGS_SIZE];
+  };
+#else
+  CUMULATIVE_ARGS args_so_far_v;
+#endif
+  cumulative_args_t args_so_far;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/expr.cc".into(),
+            anchor: Anchor::once("p08c34-decl-4", r##"    CUMULATIVE_ARGS args_so_far_v;
+    cumulative_args_t args_so_far;
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+    /* The active target's cursor may be larger than the primary's.  */
+    union
+    {
+      CUMULATIVE_ARGS args_so_far_v;
+      char mt_args_so_far_pad[MT_MAX_CUMULATIVE_ARGS_SIZE];
+    };
+#else
+    CUMULATIVE_ARGS args_so_far_v;
+#endif
+    cumulative_args_t args_so_far;
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/function.cc".into(),
+            anchor: Anchor::once("p08c34-init-incoming-5", r##"#ifdef INIT_CUMULATIVE_INCOMING_ARGS
+  INIT_CUMULATIVE_INCOMING_ARGS (all->args_so_far_v, fntype, NULL_RTX);
+#else
+  INIT_CUMULATIVE_ARGS (all->args_so_far_v, fntype, NULL_RTX,
+			current_function_decl, -1);
+#endif
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  this_target_backend->x_init_cumulative_incoming_args
+    (&all->args_so_far_v, fntype, NULL_RTX, fndecl);
+#else
+#ifdef INIT_CUMULATIVE_INCOMING_ARGS
+  INIT_CUMULATIVE_INCOMING_ARGS (all->args_so_far_v, fntype, NULL_RTX);
+#else
+  INIT_CUMULATIVE_ARGS (all->args_so_far_v, fntype, NULL_RTX,
+			current_function_decl, -1);
+#endif
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/calls.cc".into(),
+            anchor: Anchor::once("p08c34-init-call-6", r##"  INIT_CUMULATIVE_ARGS (args_so_far_v, funtype, NULL_RTX, fndecl, n_named_args);
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  this_target_backend->x_init_cumulative_args (&args_so_far_v, funtype,
+						NULL_RTX, fndecl,
+						n_named_args);
+#else
+  INIT_CUMULATIVE_ARGS (args_so_far_v, funtype, NULL_RTX, fndecl, n_named_args);
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/calls.cc".into(),
+            anchor: Anchor::once("p08c34-init-libcall-7", r##"#ifdef INIT_CUMULATIVE_LIBCALL_ARGS
+  INIT_CUMULATIVE_LIBCALL_ARGS (args_so_far_v, outmode, fun);
+#else
+  INIT_CUMULATIVE_ARGS (args_so_far_v, NULL_TREE, fun, 0, nargs);
+#endif
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  this_target_backend->x_init_cumulative_libcall_args (&args_so_far_v,
+						       (int) outmode, fun,
+						       nargs);
+#else
+#ifdef INIT_CUMULATIVE_LIBCALL_ARGS
+  INIT_CUMULATIVE_LIBCALL_ARGS (args_so_far_v, outmode, fun);
+#else
+  INIT_CUMULATIVE_ARGS (args_so_far_v, NULL_TREE, fun, 0, nargs);
+#endif
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/dse.cc".into(),
+            anchor: Anchor::once("p08c34-init-8", r##"  INIT_CUMULATIVE_ARGS (args_so_far_v, TREE_TYPE (fn), NULL_RTX, 0, 3);
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  this_target_backend->x_init_cumulative_args (&args_so_far_v,
+						TREE_TYPE (fn), NULL_RTX,
+						NULL_TREE, 3);
+#else
+  INIT_CUMULATIVE_ARGS (args_so_far_v, TREE_TYPE (fn), NULL_RTX, 0, 3);
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/expr.cc".into(),
+            anchor: Anchor::once("p08c34-init-9", r##"    INIT_CUMULATIVE_ARGS (args_so_far_v, TREE_TYPE (fn), NULL_RTX, 0, 3);
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+    this_target_backend->x_init_cumulative_args (&args_so_far_v,
+						  TREE_TYPE (fn), NULL_RTX,
+						  NULL_TREE, 3);
+#else
+    INIT_CUMULATIVE_ARGS (args_so_far_v, TREE_TYPE (fn), NULL_RTX, 0, 3);
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/var-tracking.cc".into(),
+            anchor: Anchor::once("p08c34-init-a-10", r##"		  INIT_CUMULATIVE_ARGS (args_so_far_v, type, NULL_RTX, fndecl,
+					nargs + 1);
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+		  this_target_backend->x_init_cumulative_args
+		    (&args_so_far_v, type, NULL_RTX, fndecl, nargs + 1);
+#else
+		  INIT_CUMULATIVE_ARGS (args_so_far_v, type, NULL_RTX, fndecl,
+					nargs + 1);
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/var-tracking.cc".into(),
+            anchor: Anchor::once("p08c34-init-b-11", r##"		INIT_CUMULATIVE_ARGS (args_so_far_v, type, NULL_RTX, fndecl,
+				      nargs);
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+		this_target_backend->x_init_cumulative_args
+		  (&args_so_far_v, type, NULL_RTX, fndecl, nargs);
+#else
+		INIT_CUMULATIVE_ARGS (args_so_far_v, type, NULL_RTX, fndecl,
+				      nargs);
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/function.cc".into(),
+            anchor: Anchor::once("p08c34-info-copy-12", r##"  crtl->args.info = all.args_so_far_v;
+"##),
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET
+  /* The pad carries the active target's tail of the cursor.  */
+  memcpy (&crtl->args.info, &all.args_so_far_v,
+	  MT_MAX_CUMULATIVE_ARGS_SIZE);
+#else
+  crtl->args.info = all.args_so_far_v;
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend.h".into(),
+            anchor: Anchor::once("p08c34-fields-13", r##"  bool (*x_regno_ok_for_index_p) (unsigned int);
+};
+"##),
+            operation: Operation::Replace(r##"  bool (*x_regno_ok_for_index_p) (unsigned int);
+
+  /* The INIT_CUMULATIVE_ARGS family, writing the target's cursor
+     through the untyped pointer.  */
+  void (*x_init_cumulative_args) (void *, tree, rtx, tree, int);
+  void (*x_init_cumulative_incoming_args) (void *, tree, rtx, tree);
+  void (*x_init_cumulative_libcall_args) (void *, int, rtx, int);
+};
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend-def.cc".into(),
+            anchor: Anchor::once("p08c34-thunks-14", r##"/* C++ gives a const object internal linkage unless it is declared
+   extern first; the registry must see this symbol.  */
+"##),
+            operation: Operation::Replace(r##"/* The INIT_CUMULATIVE_ARGS family, writing the target's cursor
+   through the untyped pointer.  */
+
+static void
+backend_init_cumulative_args (void *cum, tree fntype, rtx libname,
+			      tree fndecl, int n_named_args)
+{
+  CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
+  INIT_CUMULATIVE_ARGS (*pcum, fntype, libname, fndecl, n_named_args);
+}
+
+static void
+backend_init_cumulative_incoming_args (void *cum, tree fntype,
+				       rtx libname, tree fndecl)
+{
+  CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
+#ifdef INIT_CUMULATIVE_INCOMING_ARGS
+  INIT_CUMULATIVE_INCOMING_ARGS (*pcum, fntype, libname);
+#else
+  INIT_CUMULATIVE_ARGS (*pcum, fntype, libname, fndecl, -1);
+#endif
+}
+
+static void
+backend_init_cumulative_libcall_args (void *cum, int outmode, rtx fun,
+				      int nargs)
+{
+  CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
+#ifdef INIT_CUMULATIVE_LIBCALL_ARGS
+  INIT_CUMULATIVE_LIBCALL_ARGS (*pcum, (machine_mode) outmode, fun);
+#else
+  INIT_CUMULATIVE_ARGS (*pcum, NULL_TREE, fun, NULL_TREE, nargs);
+#endif
+}
+
+/* C++ gives a const object internal linkage unless it is declared
+   extern first; the registry must see this symbol.  */
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend-def.cc".into(),
+            anchor: Anchor::once("p08c34-init-15", r##"  backend_regno_ok_for_index_p,
+};
+"##),
+            operation: Operation::Replace(r##"  backend_regno_ok_for_index_p,
+
+  backend_init_cumulative_args,
+  backend_init_cumulative_incoming_args,
+  backend_init_cumulative_libcall_args,
+};
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members for the INIT_CUMULATIVE_ARGS family.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_init_cumulative_args"),
+                "New function; likewise its two siblings.",
+            ),
+            LogEntry::new(
+                "gcc/function.cc",
+                Some("assign_parms_initialize"),
+                "Initialize the incoming cursor through the active \
+                 backend; pad the cursor to the largest enabled \
+                 target and copy it whole into crtl->args.info.",
+            ),
+            LogEntry::new(
+                "gcc/calls.cc",
+                Some("expand_call"),
+                "Likewise for the outgoing cursors.",
+            ),
+            LogEntry::new(
+                "gcc/calls.cc",
+                Some("emit_library_call_value_1"),
+                "Likewise.",
+            ),
+            LogEntry::new("gcc/dse.cc", Some("get_call_args"), "Likewise."),
+            LogEntry::new(
+                "gcc/expr.cc",
+                Some("block_move_libcall_safe_for_call_parm"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/var-tracking.cc",
+                Some("prepare_call_arguments"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/34-cumulative-args-init".into(),
+        title: "Initialize argument cursors through the active \
+                backend"
+            .into(),
+        body: vec![
+            "INIT_CUMULATIVE_ARGS and its incoming and libcall \
+             variants are the primary's macros, expanded in host \
+             code over locals of the primary's own CUMULATIVE_ARGS \
+             type, so under a secondary its hooks read another \
+             layout entirely: function_arg pushed register arguments \
+             to the stack, and the prologue keyed its ISA mode off \
+             garbage. The descriptor captures the family as \
+             callables writing through an untyped pointer, every \
+             host cursor becomes a union padded to the largest \
+             enabled target's, and assign_parms copies the whole \
+             padded cursor into crtl->args.info, whose pad the \
+             layout commit reserved."
                 .to_string(),
         ],
         transforms: vec![transform],
