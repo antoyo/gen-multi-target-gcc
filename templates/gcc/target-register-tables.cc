@@ -27,6 +27,7 @@ along with GCC; see the file COPYING3.  If not see
 
 #include "config.h"
 #include "system.h"
+#include <initializer_list>
 #include "coretypes.h"
 #include "tm.h"
 #include "tm_p.h"
@@ -49,7 +50,11 @@ static const unsigned int
   = REG_CLASS_CONTENTS;
 
 #ifdef REG_ALLOC_ORDER
-static const int table_alloc_order[] = REG_ALLOC_ORDER;
+/* The initializer is empty when the target allocates in register
+   number order; an initializer list accepts that where an array
+   definition would not.  */
+static constexpr std::initializer_list<int> table_alloc_order
+  = REG_ALLOC_ORDER;
 #endif
 
 static const char *const table_reg_names[] = REGISTER_NAMES;
@@ -83,7 +88,7 @@ extern const struct mt_register_tables target_register_tables =
   &table_class_contents[0][0],
 #ifdef REG_ALLOC_ORDER
   /* An empty REG_ALLOC_ORDER means register number order.  */
-  (sizeof table_alloc_order != 0 ? table_alloc_order : NULL),
+  (table_alloc_order.size () != 0 ? table_alloc_order.begin () : NULL),
 #else
   NULL,
 #endif

@@ -8519,17 +8519,17 @@ fn eliminable_regs_commit() -> CommitPlan {
         anchor: Anchor::once(
             "p08c28-capture-table",
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "static const int table_alloc_order[] = \
-                 REG_ALLOC_ORDER;\n",
+                "static constexpr std::initializer_list<int> \
+                 table_alloc_order\n",
+                "  = REG_ALLOC_ORDER;\n",
                 "#endif\n",
             ),
         ),
         operation: Operation::Replace(
             concat!(
-                "#ifdef REG_ALLOC_ORDER\n",
-                "static const int table_alloc_order[] = \
-                 REG_ALLOC_ORDER;\n",
+                "static constexpr std::initializer_list<int> \
+                 table_alloc_order\n",
+                "  = REG_ALLOC_ORDER;\n",
                 "#endif\n",
                 "\n",
                 "static const struct mt_eliminable_pair \
@@ -10060,16 +10060,20 @@ fn cumulative_args_init_commit() -> CommitPlan {
    through the untyped pointer.  */
 
 static void
-backend_init_cumulative_args (void *cum, tree fntype, rtx libname,
-			      tree fndecl, int n_named_args)
+backend_init_cumulative_args (void *cum, tree fntype ATTRIBUTE_UNUSED,
+			      rtx libname ATTRIBUTE_UNUSED,
+			      tree fndecl ATTRIBUTE_UNUSED,
+			      int n_named_args ATTRIBUTE_UNUSED)
 {
   CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
   INIT_CUMULATIVE_ARGS (*pcum, fntype, libname, fndecl, n_named_args);
 }
 
 static void
-backend_init_cumulative_incoming_args (void *cum, tree fntype,
-				       rtx libname, tree fndecl)
+backend_init_cumulative_incoming_args (void *cum,
+				       tree fntype ATTRIBUTE_UNUSED,
+				       rtx libname ATTRIBUTE_UNUSED,
+				       tree fndecl ATTRIBUTE_UNUSED)
 {
   CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
 #ifdef INIT_CUMULATIVE_INCOMING_ARGS
@@ -10080,8 +10084,10 @@ backend_init_cumulative_incoming_args (void *cum, tree fntype,
 }
 
 static void
-backend_init_cumulative_libcall_args (void *cum, int outmode, rtx fun,
-				      int nargs)
+backend_init_cumulative_libcall_args (void *cum,
+				      int outmode ATTRIBUTE_UNUSED,
+				      rtx fun ATTRIBUTE_UNUSED,
+				      int nargs ATTRIBUTE_UNUSED)
 {
   CUMULATIVE_ARGS *pcum = (CUMULATIVE_ARGS *) cum;
 #ifdef INIT_CUMULATIVE_LIBCALL_ARGS
