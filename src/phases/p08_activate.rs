@@ -58,6 +58,7 @@ impl Phase for Activation {
             generator_union_modes_commit(),
             move_cost_flip_commit(),
             asm_directive_scalars_commit(),
+            class_enumerator_scalars_commit(),
         ])
     }
 }
@@ -10962,6 +10963,170 @@ fn asm_directive_scalars_commit() -> CommitPlan {
              the primary's operand convention, a byte count where \
              the secondary's assembler reads a power of two. All \
              four join the captured per-target scalars."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 38: the named register class enumerators read the active
+/// backend. ALL_REGS and GENERAL_REGS are per-target enumeration
+/// values spelled literally in host allocator code — ira-costs
+/// filtered every pseudo's cost classes through the primary's
+/// ALL_REGS row of the active contents table, an empty row, so every
+/// pseudo degraded to memory.
+fn class_enumerator_scalars_commit() -> CommitPlan {
+    let scalars_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c38-scalars-members",
+            concat!(
+                "  void (*x_asm_output_align) (FILE *, int);\n",
+                "};\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  void (*x_asm_output_align) (FILE *, int);\n",
+                "  int (*x_all_regs) (void);\n",
+                "  int (*x_general_regs) (void);\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_functions = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c38-capture-functions",
+            concat!(
+                "static void\n",
+                "scalar_asm_output_align (FILE *file, int align_log)\n",
+                "{\n",
+                "  ASM_OUTPUT_ALIGN (file, align_log);\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static void\n",
+                "scalar_asm_output_align (FILE *file, int align_log)\n",
+                "{\n",
+                "  ASM_OUTPUT_ALIGN (file, align_log);\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_all_regs (void)\n",
+                "{\n",
+                "  return (int) ALL_REGS;\n",
+                "}\n",
+                "\n",
+                "static int\n",
+                "scalar_general_regs (void)\n",
+                "{\n",
+                "  return (int) GENERAL_REGS;\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c38-capture-initializer",
+            "  scalar_asm_output_align,\n};\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  scalar_asm_output_align,\n",
+                "  scalar_all_regs,\n",
+                "  scalar_general_regs,\n",
+                "};\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c38-flips",
+            concat!(
+                "#undef ASM_OUTPUT_ALIGN\n",
+                "#define ASM_OUTPUT_ALIGN(FILE, LOG) \\\n",
+                "  (mt_active_target_scalars->x_asm_output_align \
+                 ((FILE), (LOG)))\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#undef ASM_OUTPUT_ALIGN\n",
+                "#define ASM_OUTPUT_ALIGN(FILE, LOG) \\\n",
+                "  (mt_active_target_scalars->x_asm_output_align \
+                 ((FILE), (LOG)))\n",
+                "/* The named class enumerators are per-target \
+                 values; the macros\n",
+                "   shadow the primary's enumerators in host \
+                 code.  */\n",
+                "#define ALL_REGS \\\n",
+                "  ((enum reg_class) \
+                 mt_active_target_scalars->x_all_regs ())\n",
+                "#define GENERAL_REGS \\\n",
+                "  ((enum reg_class) \
+                 mt_active_target_scalars->x_general_regs ())\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalars_members,
+            capture_functions,
+            capture_initializer,
+            flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members for ALL_REGS and GENERAL_REGS.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_all_regs"),
+                "New function; likewise scalar_general_regs.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Shadow the two enumerators with the active target's \
+                 values in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/38-class-enumerators".into(),
+        title: "Read ALL_REGS and GENERAL_REGS from the active \
+                backend"
+            .into(),
+        body: vec![
+            "The named register class enumerators are per-target \
+             enumeration values, spelled literally throughout the \
+             host allocators. Under a secondary, ira-costs filtered \
+             every pseudo's candidate classes through the primary's \
+             ALL_REGS row of the active target's contents table — \
+             an empty row past its class count — so every pseudo \
+             lost all its register classes and degraded to memory: \
+             correct but heavily spilled code. The two enumerators \
+             join the captured scalars, shadowed by macros in \
+             multi-target host code exactly as the register count \
+             macros already are."
                 .to_string(),
         ],
         transforms: vec![transform],
