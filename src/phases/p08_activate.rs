@@ -59,6 +59,7 @@ impl Phase for Activation {
             move_cost_flip_commit(),
             asm_directive_scalars_commit(),
             class_enumerator_scalars_commit(),
+            dwarf_regmap_scalars_commit(),
         ])
     }
 }
@@ -11127,6 +11128,226 @@ fn class_enumerator_scalars_commit() -> CommitPlan {
              join the captured scalars, shadowed by macros in \
              multi-target host code exactly as the register count \
              macros already are."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 39: the DWARF register map macros read the active backend.
+/// DWARF_FRAME_REGNUM under the primary maps a secondary's register
+/// numbers through the primary's debugger map — dwarf2cfi grew a
+/// register-save vector to a garbage column and exhausted memory on
+/// the first call-carrying function.
+fn dwarf_regmap_scalars_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/register-tables.h".into(),
+            anchor: Anchor::once("p08c39-members", r##"  int (*x_general_regs) (void);
+};
+"##),
+            operation: Operation::Replace(r##"  int (*x_general_regs) (void);
+  int (*x_dwarf_frame_registers) (void);
+  unsigned int (*x_dwarf_frame_regnum) (int);
+  unsigned int (*x_debugger_regno) (int);
+  int (*x_dwarf_frame_return_column) (void);
+  int (*x_incoming_frame_sp_offset) (void);
+  unsigned int (*x_eh_return_data_regno) (int);
+};
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-register-tables.cc".into(),
+            anchor: Anchor::once("p08c39-captures", r##"static int
+scalar_general_regs (void)
+{
+  return (int) GENERAL_REGS;
+}
+"##),
+            operation: Operation::Replace(r##"static int
+scalar_general_regs (void)
+{
+  return (int) GENERAL_REGS;
+}
+
+static int
+scalar_dwarf_frame_registers (void)
+{
+  return DWARF_FRAME_REGISTERS;
+}
+
+static unsigned int
+scalar_dwarf_frame_regnum (int regno)
+{
+  return DWARF_FRAME_REGNUM (regno);
+}
+
+static unsigned int
+scalar_debugger_regno (int regno)
+{
+  return DEBUGGER_REGNO (regno);
+}
+
+static int
+scalar_dwarf_frame_return_column (void)
+{
+  return DWARF_FRAME_RETURN_COLUMN;
+}
+
+static int
+scalar_incoming_frame_sp_offset (void)
+{
+  return INCOMING_FRAME_SP_OFFSET;
+}
+
+static unsigned int
+scalar_eh_return_data_regno (int n)
+{
+  return EH_RETURN_DATA_REGNO (n);
+}
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-register-tables.cc".into(),
+            anchor: Anchor::once("p08c39-init", r##"  scalar_general_regs,
+};
+"##),
+            operation: Operation::Replace(r##"  scalar_general_regs,
+  scalar_dwarf_frame_registers,
+  scalar_dwarf_frame_regnum,
+  scalar_debugger_regno,
+  scalar_dwarf_frame_return_column,
+  scalar_incoming_frame_sp_offset,
+  scalar_eh_return_data_regno,
+};
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once("p08c39-flips", r##"#define GENERAL_REGS \
+  ((enum reg_class) mt_active_target_scalars->x_general_regs ())
+"##),
+            operation: Operation::Replace(r##"#define GENERAL_REGS \
+  ((enum reg_class) mt_active_target_scalars->x_general_regs ())
+#undef DWARF_FRAME_REGISTERS
+#define DWARF_FRAME_REGISTERS \
+  (mt_active_target_scalars->x_dwarf_frame_registers ())
+#undef DWARF_FRAME_REGNUM
+#define DWARF_FRAME_REGNUM(REG) \
+  (mt_active_target_scalars->x_dwarf_frame_regnum ((int) (REG)))
+#undef DEBUGGER_REGNO
+#define DEBUGGER_REGNO(REG) \
+  (mt_active_target_scalars->x_debugger_regno ((int) (REG)))
+#undef DWARF_FRAME_RETURN_COLUMN
+#define DWARF_FRAME_RETURN_COLUMN \
+  (mt_active_target_scalars->x_dwarf_frame_return_column ())
+#undef INCOMING_FRAME_SP_OFFSET
+#define INCOMING_FRAME_SP_OFFSET \
+  (mt_active_target_scalars->x_incoming_frame_sp_offset ())
+#undef EH_RETURN_DATA_REGNO
+#define EH_RETURN_DATA_REGNO(N) \
+  (mt_active_target_scalars->x_eh_return_data_regno ((int) (N)))
+#undef INCOMING_RETURN_ADDR_RTX
+#define INCOMING_RETURN_ADDR_RTX \
+  (this_target_backend->x_incoming_return_addr_rtx ())
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend.h".into(),
+            anchor: Anchor::once("p08c39-member", r##"  void (*x_init_cumulative_libcall_args) (void *, int, rtx, int);
+};
+"##),
+            operation: Operation::Replace(r##"  void (*x_init_cumulative_libcall_args) (void *, int, rtx, int);
+
+  /* INCOMING_RETURN_ADDR_RTX, built in the target's context; null
+     when the target defines none.  */
+  rtx (*x_incoming_return_addr_rtx) (void);
+};
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend-def.cc".into(),
+            anchor: Anchor::once("p08c39-thunk", r##"/* C++ gives a const object internal linkage unless it is declared
+   extern first; the registry must see this symbol.  */
+"##),
+            operation: Operation::Replace(r##"/* INCOMING_RETURN_ADDR_RTX names the location of the incoming return
+   address, as an rtx built in this target's context.  */
+static rtx
+backend_incoming_return_addr_rtx (void)
+{
+#ifdef INCOMING_RETURN_ADDR_RTX
+  return INCOMING_RETURN_ADDR_RTX;
+#else
+  return NULL_RTX;
+#endif
+}
+
+/* C++ gives a const object internal linkage unless it is declared
+   extern first; the registry must see this symbol.  */
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/target-backend-def.cc".into(),
+            anchor: Anchor::once("p08c39-tinit", r##"  backend_init_cumulative_libcall_args,
+};
+"##),
+            operation: Operation::Replace(r##"  backend_init_cumulative_libcall_args,
+
+  backend_incoming_return_addr_rtx,
+};
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members for the DWARF register map macros.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_dwarf_frame_regnum"),
+                "New function; likewise its five siblings.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_incoming_return_addr_rtx.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_incoming_return_addr_rtx"),
+                "New function; capture INCOMING_RETURN_ADDR_RTX.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the family through the active backend in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/39-dwarf-regmap".into(),
+        title: "Read the DWARF register maps from the active backend"
+            .into(),
+        body: vec![
+            "DWARF_FRAME_REGNUM, DEBUGGER_REGNO and their companions \
+             translate register numbers through per-target debugger \
+             maps, and the primary's expansions in dwarf2cfi and \
+             dwarf2out mapped a secondary's numbers to garbage \
+             columns: the register-save vector of the first \
+             call-carrying function grew to the garbage column and \
+             exhausted memory. The numeric family joins the captured \
+             scalars; INCOMING_RETURN_ADDR_RTX, an rtx built in the \
+             target's context, is captured by the descriptor beside \
+             the other rtx-valued macros."
                 .to_string(),
         ],
         transforms: vec![transform],
