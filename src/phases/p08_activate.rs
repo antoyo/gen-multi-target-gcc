@@ -10438,6 +10438,20 @@ emit_min_tables (const std::string &target_name)
   mt-%/insn-constants.h mt-%/insn-modes.h mt-%/insn-modes-inline.h \
 "##.to_string()),
         },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-coretypes-h", r##"CORETYPES_H = coretypes.h insn-modes.h signop.h wide-int.h wide-int-print.h \
+  insn-modes-inline.h $(MACHMODE_H) double-int.h align.h poly-int.h \
+  poly-int-types.h
+"##),
+            operation: Operation::Replace(r##"CORETYPES_H = coretypes.h \
+  $(if $(multi_target_tags),mt-union/insn-modes.h \
+    mt-union/insn-modes-inline.h) \
+  insn-modes.h signop.h wide-int.h wide-int-print.h \
+  insn-modes-inline.h $(MACHMODE_H) double-int.h align.h poly-int.h \
+  poly-int-types.h
+"##.to_string()),
+        },
     ];
 
     let transform = Transform {
@@ -10477,6 +10491,12 @@ emit_min_tables (const std::string &target_name)
                 "gcc/Makefile.in",
                 Some("mt_context_prerequisites"),
                 "Depend on the union headers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("CORETYPES_H"),
+                "Carry the union headers, so their consumers rebuild \
+                 with them.",
             ),
         ],
     };
