@@ -10412,10 +10412,23 @@ emit_min_tables (const std::string &target_name)
         },
         Edit::Anchored {
             file: "gcc/Makefile.in".into(),
+            anchor: Anchor::once("p08c35-build-context-flags", r##"$(multi_target_tags:%=build/mt-%/min-insn-modes.o): \
+"##),
+            operation: Operation::Replace(r##"# The union headers carry the superset polynomial coefficient
+# count; a target unit's compile predefines the target's own, so
+# that target code with fixed-size modes keeps its fixed-size view.
+mt_build_context_flags = -I mt-union -DMT_NATIVE_POLY_COEFFS=`sed -n \
+    's/^param poly_int_coeffs //p' mt-$*/insn-modes.dump`
+
+$(multi_target_tags:%=build/mt-%/min-insn-modes.o): \
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/Makefile.in".into(),
             anchor: Anchor::all("p08c35-build-includes", r##"	$(COMPILER_FOR_BUILD) -c $(BUILD_COMPILERFLAGS) -I mt-$* \
 "##, 23),
-            operation: Operation::Replace(r##"	$(COMPILER_FOR_BUILD) -c $(BUILD_COMPILERFLAGS) -I mt-union \
-	  -I mt-$* \
+            operation: Operation::Replace(r##"	$(COMPILER_FOR_BUILD) -c $(BUILD_COMPILERFLAGS) \
+	  $(mt_build_context_flags) -I mt-$* \
 "##.to_string()),
         },
         Edit::Anchored {
@@ -10491,6 +10504,12 @@ emit_min_tables (const std::string &target_name)
                 "gcc/Makefile.in",
                 Some("mt_context_prerequisites"),
                 "Depend on the union headers.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt_build_context_flags"),
+                "New variable: the union headers and the target's own \
+                 polynomial coefficient count.",
             ),
             LogEntry::new(
                 "gcc/Makefile.in",
