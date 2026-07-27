@@ -9232,11 +9232,11 @@ fn constraint_ops_commit() -> CommitPlan {
         ),
         operation: Operation::Replace(
             concat!(
-                "/* The descriptor captures the native constraint \
-                 entry points; the\n",
-                "   host tm_p.h must not route them back through the \
+                "/* The descriptor captures the native target \
+                 surface; the routing\n",
+                "   headers must not send it back through the \
                  descriptor.  */\n",
-                "#define MT_CONSTRAINT_OPS_NATIVE 1\n",
+                "#define MT_NATIVE_TARGET_SURFACE 1\n",
                 "#include \"tm_p.h\"\n",
                 "#include \"tm-preds-ops.h\"\n",
             )
@@ -9582,8 +9582,8 @@ fn addressing_classes_commit() -> CommitPlan {
         operation: Operation::Replace(
             concat!(
                 "{\n",
-                "#if ENABLE_MULTI_TARGET && !defined \
-                 (IN_TARGET_CODE)\n",
+                "#if ENABLE_MULTI_TARGET && !defined (IN_TARGET_CODE) \\\n",
+                "    && !defined (MT_NATIVE_TARGET_SURFACE)\n",
                 "  return ((enum reg_class)\n",
                 "\t  this_target_backend->x_base_reg_class (mode, \
                  as,\n",
@@ -9641,8 +9641,8 @@ fn addressing_classes_commit() -> CommitPlan {
         operation: Operation::Replace(
             concat!(
                 "{\n",
-                "#if ENABLE_MULTI_TARGET && !defined \
-                 (IN_TARGET_CODE)\n",
+                "#if ENABLE_MULTI_TARGET && !defined (IN_TARGET_CODE) \\\n",
+                "    && !defined (MT_NATIVE_TARGET_SURFACE)\n",
                 "  return ((enum reg_class)\n",
                 "\t  this_target_backend->x_index_reg_class \
                  (insn));\n",
@@ -9673,8 +9673,8 @@ fn addressing_classes_commit() -> CommitPlan {
         operation: Operation::Replace(
             concat!(
                 "{\n",
-                "#if ENABLE_MULTI_TARGET && !defined \
-                 (IN_TARGET_CODE)\n",
+                "#if ENABLE_MULTI_TARGET && !defined (IN_TARGET_CODE) \\\n",
+                "    && !defined (MT_NATIVE_TARGET_SURFACE)\n",
                 "  return this_target_backend->x_ok_for_base_p_1 \
                  (regno, mode, as,\n",
                 "\t\t\t\t\t\t (int) outer_code,\n",

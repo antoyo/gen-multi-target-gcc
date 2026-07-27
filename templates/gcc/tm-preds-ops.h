@@ -56,7 +56,7 @@ struct mt_constraint_ops
    programs carry no backend at all, so all three stay unrouted.  */
 
 #if ENABLE_MULTI_TARGET && !defined (IN_TARGET_CODE) \
-    && !defined (MT_CONSTRAINT_OPS_NATIVE) && !defined (GENERATOR_FILE)
+    && !defined (MT_NATIVE_TARGET_SURFACE) && !defined (GENERATOR_FILE)
 
 #define lookup_constraint(P) \
   ((enum constraint_num) \
