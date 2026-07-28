@@ -60,6 +60,7 @@ impl Phase for Activation {
             asm_directive_scalars_commit(),
             class_enumerator_scalars_commit(),
             dwarf_regmap_scalars_commit(),
+            function_value_macros_commit(),
         ])
     }
 }
@@ -11417,6 +11418,285 @@ static const int mt_dwarf_ops_boot
              INVALID_REGNUM, and INCOMING_RETURN_ADDR_RTX builds an \
              rtx — and reached through a registry-installed active \
              pointer, exactly as the option scalars are."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 40: ports that have not moved to the function-value hooks
+/// return values through the FUNCTION_VALUE macro family, which the
+/// host's default hooks expand in the primary's context. Capture the
+/// family in the descriptor.
+fn function_value_macros_commit() -> CommitPlan {
+    let descriptor_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c40-descriptor-fields",
+            r##"  const struct mt_dwarf_ops *dwarf_ops;
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  const struct mt_dwarf_ops *dwarf_ops;
+
+  /* The FUNCTION_VALUE macro family of a port that has not moved
+     to the equivalent hooks; null when the port defines the hooks
+     instead.  */
+  rtx (*x_function_value) (const_tree, const_tree);
+  rtx (*x_libcall_value) (machine_mode, const_rtx);
+  bool (*x_function_value_regno_p) (unsigned int);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The FUNCTION_VALUE macro family of a port that has not moved
+   to the equivalent hooks; the host's default hooks expand the
+   macros in the primary's context.  */
+#ifdef FUNCTION_VALUE
+static rtx
+backend_function_value (const_tree valtype, const_tree func)
+{
+  return FUNCTION_VALUE (valtype, func);
+}
+#endif
+
+#ifdef LIBCALL_VALUE
+static rtx
+backend_libcall_value (machine_mode mode,
+		       const_rtx fun ATTRIBUTE_UNUSED)
+{
+  return LIBCALL_VALUE (mode);
+}
+#endif
+
+#ifdef FUNCTION_VALUE_REGNO_P
+static bool
+backend_function_value_regno_p (unsigned int regno)
+{
+  return FUNCTION_VALUE_REGNO_P (regno);
+}
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-descriptor-initializer",
+            r##"  &backend_dwarf_ops,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  &backend_dwarf_ops,
+
+#ifdef FUNCTION_VALUE
+  backend_function_value,
+#else
+  NULL,
+#endif
+#ifdef LIBCALL_VALUE
+  backend_libcall_value,
+#else
+  NULL,
+#endif
+#ifdef FUNCTION_VALUE_REGNO_P
+  backend_function_value_regno_p,
+#else
+  NULL,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let targhooks_include = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-targhooks-include",
+            "#include \"function-abi.h\"\n#include \"attribs.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"function-abi.h\"\n",
+                "#include \"attribs.h\"\n",
+                "#include \"target-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let function_value_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-function-value-route",
+            r##"#ifdef FUNCTION_VALUE
+  return FUNCTION_VALUE (ret_type, fn_decl_or_type);
+#else
+  gcc_unreachable ();
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_function_value != NULL)
+    return this_target_backend->x_function_value (ret_type,
+						  fn_decl_or_type);
+  gcc_unreachable ();
+#else
+# ifdef FUNCTION_VALUE
+  return FUNCTION_VALUE (ret_type, fn_decl_or_type);
+# else
+  gcc_unreachable ();
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let libcall_value_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-libcall-value-route",
+            r##"#ifdef LIBCALL_VALUE
+  return LIBCALL_VALUE (MACRO_MODE (mode));
+#else
+  gcc_unreachable ();
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_libcall_value != NULL)
+    return this_target_backend->x_libcall_value (mode, fun);
+  gcc_unreachable ();
+#else
+# ifdef LIBCALL_VALUE
+  return LIBCALL_VALUE (MACRO_MODE (mode));
+# else
+  gcc_unreachable ();
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let value_regno_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c40-value-regno-route",
+            r##"#ifdef FUNCTION_VALUE_REGNO_P
+  return FUNCTION_VALUE_REGNO_P (regno);
+#else
+  gcc_unreachable ();
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_function_value_regno_p != NULL)
+    return this_target_backend->x_function_value_regno_p (regno);
+  gcc_unreachable ();
+#else
+# ifdef FUNCTION_VALUE_REGNO_P
+  return FUNCTION_VALUE_REGNO_P (regno);
+# else
+  gcc_unreachable ();
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_fields,
+            descriptor_thunks,
+            descriptor_initializer,
+            targhooks_include,
+            function_value_route,
+            libcall_value_route,
+            value_regno_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members x_function_value, x_libcall_value and \
+                 x_function_value_regno_p.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_function_value"),
+                "New function; capture FUNCTION_VALUE when the port \
+                 defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_libcall_value"),
+                "New function; capture LIBCALL_VALUE when the port \
+                 defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_function_value_regno_p"),
+                "New function; capture FUNCTION_VALUE_REGNO_P when \
+                 the port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_function_value"),
+                "Read the capture of the active backend in a \
+                 multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_libcall_value"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_function_value_regno_p"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/40-function-value-macros".into(),
+        title: "Capture the FUNCTION_VALUE macro family in the \
+                backend descriptor"
+            .into(),
+        body: vec![
+            "A port that has not moved to the function-value hooks \
+             returns values through FUNCTION_VALUE, LIBCALL_VALUE \
+             and FUNCTION_VALUE_REGNO_P, which the default hooks in \
+             targhooks.cc expand in the primary's context: with a \
+             hook-based primary the macros are not defined at all \
+             there, and m68k reached the gcc_unreachable behind its \
+             own macro. Each descriptor captures the three macros in \
+             the target's header context when its port defines them, \
+             and the default hooks of a multi-target build read the \
+             active backend's capture."
                 .to_string(),
         ],
         transforms: vec![transform],
