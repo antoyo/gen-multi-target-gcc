@@ -64,6 +64,9 @@ impl Phase for Activation {
             frame_offset_ops_commit(),
             mode_switching_capture_commit(),
             reload_eliminations_commit(),
+            epilogue_uses_capture_commit(),
+            stack_regs_gate_commit(),
+            function_label_capture_commit(),
         ])
     }
 }
@@ -12609,6 +12612,605 @@ static poly_int64 (*offsets_at)[NUM_ELIMINABLE_REGS];
              offset table, whose row width was the compile-time \
              pair count, is stored flat with the indexing recovered \
              by a macro."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 44: df's exit-block scan asks EPILOGUE_USES, expanded in
+/// the primary's context; every enabled port defines it as a call
+/// into its own code. One callable in the descriptor. EH_USES stays
+/// native: no enabled port defines it and its consumers test the
+/// macro's existence, which a flip would fabricate.
+fn epilogue_uses_capture_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c44-descriptor-field",
+            r##"  const struct mt_mode_switching_ops *mode_switching_ops;
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  const struct mt_mode_switching_ops *mode_switching_ops;
+
+  /* EPILOGUE_USES.  */
+  bool (*x_epilogue_uses) (int);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c44-descriptor-thunk",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* EPILOGUE_USES, the registers a port's epilogue reads beyond the
+   data flow's own knowledge.  */
+
+static bool
+backend_epilogue_uses (int regno ATTRIBUTE_UNUSED)
+{
+  return EPILOGUE_USES (regno);
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c44-descriptor-initializer",
+            r##"#ifdef OPTIMIZE_MODE_SWITCHING
+  &backend_mode_switching_ops,
+#else
+  NULL,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef OPTIMIZE_MODE_SWITCHING
+  &backend_mode_switching_ops,
+#else
+  NULL,
+#endif
+
+  backend_epilogue_uses,
+};
+"##.to_string(),
+        ),
+    };
+
+    let registry_boot = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c44-registry-boot",
+            r##"const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
+static const int mt_mode_switching_ops_boot
+  = (mt_active_mode_switching_ops
+     = default_target_backend.mode_switching_ops, 0);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
+static const int mt_mode_switching_ops_boot
+  = (mt_active_mode_switching_ops
+     = default_target_backend.mode_switching_ops, 0);
+
+bool (*mt_active_epilogue_uses) (int);
+static const int mt_epilogue_uses_boot
+  = (mt_active_epilogue_uses
+     = default_target_backend.x_epilogue_uses, 0);
+"##.to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c44-registry-install",
+            "  mt_active_mode_switching_ops = \
+             backend->mode_switching_ops;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_mode_switching_ops = \
+                 backend->mode_switching_ops;\n",
+                "  mt_active_epilogue_uses = \
+                 backend->x_epilogue_uses;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c44-defaults-flip",
+            r##"#ifdef OPTIMIZE_MODE_SWITCHING
+#undef OPTIMIZE_MODE_SWITCHING
+#define OPTIMIZE_MODE_SWITCHING(ENTITY) \
+  (mt_active_mode_switching_ops != NULL \
+   && mt_active_mode_switching_ops->x_optimize_p ((int) (ENTITY)) != 0)
+#endif
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef OPTIMIZE_MODE_SWITCHING
+#undef OPTIMIZE_MODE_SWITCHING
+#define OPTIMIZE_MODE_SWITCHING(ENTITY) \
+  (mt_active_mode_switching_ops != NULL \
+   && mt_active_mode_switching_ops->x_optimize_p ((int) (ENTITY)) != 0)
+#endif
+extern bool (*mt_active_epilogue_uses) (int);
+#undef EPILOGUE_USES
+#define EPILOGUE_USES(REGNO) \
+  (mt_active_epilogue_uses ((int) (REGNO)))
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
+            registry_boot,
+            registry_install,
+            defaults_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_epilogue_uses.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_epilogue_uses"),
+                "New function; capture EPILOGUE_USES.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_epilogue_uses"),
+                "New pointer; boot it to the primary's capture and \
+                 install the active backend's.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route EPILOGUE_USES through the active capture in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/44-epilogue-uses".into(),
+        title: "Route EPILOGUE_USES through the active backend"
+            .into(),
+        body: vec![
+            "The data flow's exit-block scan asks EPILOGUE_USES \
+             which registers a port's epilogue reads beyond what the \
+             instructions show, and the macro expands in the \
+             primary's context: every enabled port defines it as a \
+             call into its own code, so x86's ran under a secondary \
+             and read x86 per-function state. One captured callable, \
+             routed through a registry-installed pointer. EH_USES \
+             stays native: no enabled port defines it, and its \
+             consumers test the macro's existence, which a routed \
+             definition would fabricate."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 45: the register-stack conversion pass exists whenever the
+/// primary has x87-style stack registers, and its compile-time gate
+/// ran it for every active target. A descriptor flag gates it on the
+/// active target instead.
+fn stack_regs_gate_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c45-descriptor-field",
+            r##"  /* EPILOGUE_USES.  */
+  bool (*x_epilogue_uses) (int);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  /* EPILOGUE_USES.  */
+  bool (*x_epilogue_uses) (int);
+
+  /* Whether the port has x87-style stack registers (STACK_REGS).  */
+  bool has_stack_regs;
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c45-descriptor-initializer",
+            r##"
+  backend_epilogue_uses,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"
+  backend_epilogue_uses,
+
+#ifdef STACK_REGS
+  true,
+#else
+  false,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let pass_include = Edit::Anchored {
+        file: "gcc/reg-stack.cc".into(),
+        anchor: Anchor::once(
+            "p08c45-pass-include",
+            "#include \"rtl-iter.h\"\n#include \"function-abi.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"rtl-iter.h\"\n",
+                "#include \"function-abi.h\"\n",
+                "#include \"target-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let pass_gate = Edit::Anchored {
+        file: "gcc/reg-stack.cc".into(),
+        anchor: Anchor::once(
+            "p08c45-pass-gate",
+            r##"  bool gate (function *) final override
+    {
+#ifdef STACK_REGS
+      return true;
+#else
+      return false;
+#endif
+    }
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  bool gate (function *) final override
+    {
+#ifdef STACK_REGS
+#if ENABLE_MULTI_TARGET
+      /* The primary compiles the pass in; run it only for a target
+	 with stack registers.  */
+      return this_target_backend->has_stack_regs;
+#else
+      return true;
+#endif
+#else
+      return false;
+#endif
+    }
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_initializer,
+            pass_include,
+            pass_gate,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member has_stack_regs.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Initialize it from STACK_REGS.",
+            ),
+            LogEntry::new(
+                "gcc/reg-stack.cc",
+                Some("pass_stack_regs"),
+                "Gate on the active backend in a multi-target \
+                 build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/45-stack-regs-gate".into(),
+        title: "Gate the register-stack pass on the active backend"
+            .into(),
+        body: vec![
+            "The register-stack conversion pass is compiled in \
+             whenever the primary has x87-style stack registers, and \
+             its gate answered true for every active target: the \
+             pass ran the primary's stack-register numbering over a \
+             secondary's registers. A flag in the descriptor records \
+             whether the port defines STACK_REGS and the gate reads \
+             the active backend's. The host's other STACK_REGS \
+             blocks — liveness, scheduling and reload special cases \
+             keyed to the primary's stack-register range — remain \
+             compiled against the primary and are exercised only in \
+             code the pass itself would have produced; they are a \
+             known remaining seam for a secondary whose registers \
+             fall in that range."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 46: assemble_start_function and assemble_end_function
+/// expand the function label and size macros in the primary's
+/// context; x86's label output runs its own code. Capture both whole
+/// in the descriptor, each in its target's header context.
+fn function_label_capture_commit() -> CommitPlan {
+    let descriptor_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c46-descriptor-fields",
+            r##"  /* Whether the port has x87-style stack registers (STACK_REGS).  */
+  bool has_stack_regs;
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  /* Whether the port has x87-style stack registers (STACK_REGS).  */
+  bool has_stack_regs;
+
+  /* The function label and size output of assemble_start_function
+     and assemble_end_function; the label capture folds the
+     ASM_DECLARE_FUNCTION_NAME default, the size capture is null
+     when the port declares no size.  */
+  void (*x_asm_declare_function_name) (FILE *, const char *, tree);
+  void (*x_asm_declare_function_size) (FILE *, const char *, tree);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The function label and size output, captured with the varasm
+   default folded in.  */
+
+static void
+backend_asm_declare_function_name (FILE *file,
+				   const char *name ATTRIBUTE_UNUSED,
+				   tree decl ATTRIBUTE_UNUSED)
+{
+#ifdef ASM_DECLARE_FUNCTION_NAME
+  ASM_DECLARE_FUNCTION_NAME (file, name, decl);
+#else
+  ASM_OUTPUT_FUNCTION_LABEL (file, name, decl);
+#endif
+}
+
+#ifdef ASM_DECLARE_FUNCTION_SIZE
+static void
+backend_asm_declare_function_size (FILE *file,
+				   const char *name ATTRIBUTE_UNUSED,
+				   tree decl ATTRIBUTE_UNUSED)
+{
+  ASM_DECLARE_FUNCTION_SIZE (file, name, decl);
+}
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-descriptor-initializer",
+            r##"#ifdef STACK_REGS
+  true,
+#else
+  false,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef STACK_REGS
+  true,
+#else
+  false,
+#endif
+
+  backend_asm_declare_function_name,
+#ifdef ASM_DECLARE_FUNCTION_SIZE
+  backend_asm_declare_function_size,
+#else
+  NULL,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let varasm_include = Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-varasm-include",
+            "#include \"recog.h\"\n#include \"gimple-expr.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"recog.h\"\n",
+                "#include \"gimple-expr.h\"\n",
+                "#include \"target-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let name_route = Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-name-route",
+            r##"#ifdef ASM_DECLARE_FUNCTION_NAME
+  ASM_DECLARE_FUNCTION_NAME (asm_out_file, fnname, current_function_decl);
+#else
+  /* Standard thing is just output label for the function.  */
+  ASM_OUTPUT_FUNCTION_LABEL (asm_out_file, fnname, current_function_decl);
+#endif /* ASM_DECLARE_FUNCTION_NAME */
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  this_target_backend->x_asm_declare_function_name
+    (asm_out_file, fnname, current_function_decl);
+#else
+# ifdef ASM_DECLARE_FUNCTION_NAME
+  ASM_DECLARE_FUNCTION_NAME (asm_out_file, fnname, current_function_decl);
+# else
+  /* Standard thing is just output label for the function.  */
+  ASM_OUTPUT_FUNCTION_LABEL (asm_out_file, fnname, current_function_decl);
+# endif /* ASM_DECLARE_FUNCTION_NAME */
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let size_route = Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-size-route",
+            r##"#ifdef ASM_DECLARE_FUNCTION_SIZE
+  /* We could have switched section in the middle of the function.  */
+  if (crtl->has_bb_partition)
+    switch_to_section (function_section (decl));
+  ASM_DECLARE_FUNCTION_SIZE (asm_out_file, fnname, decl);
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_asm_declare_function_size != NULL)
+    {
+      /* We could have switched section in the middle of the
+	 function.  */
+      if (crtl->has_bb_partition)
+	switch_to_section (function_section (decl));
+      this_target_backend->x_asm_declare_function_size
+	(asm_out_file, fnname, decl);
+    }
+#else
+# ifdef ASM_DECLARE_FUNCTION_SIZE
+  /* We could have switched section in the middle of the function.  */
+  if (crtl->has_bb_partition)
+    switch_to_section (function_section (decl));
+  ASM_DECLARE_FUNCTION_SIZE (asm_out_file, fnname, decl);
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_fields,
+            descriptor_thunks,
+            descriptor_initializer,
+            varasm_include,
+            name_route,
+            size_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members x_asm_declare_function_name and \
+                 x_asm_declare_function_size.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_asm_declare_function_name"),
+                "New function; capture ASM_DECLARE_FUNCTION_NAME \
+                 with the varasm default folded in.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_asm_declare_function_size"),
+                "New function; capture ASM_DECLARE_FUNCTION_SIZE \
+                 when the port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/varasm.cc",
+                Some("assemble_start_function"),
+                "Emit the function label through the active \
+                 backend's capture in a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/varasm.cc",
+                Some("assemble_end_function"),
+                "Likewise for the size directive.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/46-function-label".into(),
+        title: "Emit the function label through the active backend"
+            .into(),
+        body: vec![
+            "assemble_start_function and assemble_end_function \
+             expand ASM_DECLARE_FUNCTION_NAME, its \
+             ASM_OUTPUT_FUNCTION_LABEL fallback and \
+             ASM_DECLARE_FUNCTION_SIZE in the primary's context, \
+             and x86's label output runs its own code against its \
+             own per-function state. Each descriptor captures the \
+             pair whole in the target's header context, with the \
+             host's declare-or-label default folded into the label \
+             capture, and varasm calls the active backend's."
                 .to_string(),
         ],
         transforms: vec![transform],
