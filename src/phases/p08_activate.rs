@@ -67,6 +67,7 @@ impl Phase for Activation {
             epilogue_uses_capture_commit(),
             stack_regs_gate_commit(),
             function_label_capture_commit(),
+            print_operand_macros_commit(),
         ])
     }
 }
@@ -13076,6 +13077,24 @@ backend_asm_declare_function_size (FILE *file,
         ),
     };
 
+    let descriptor_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c46-descriptor-include",
+            "#include \"predict.h\"\n#include \"emit-rtl.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"predict.h\"\n",
+                "#include \"emit-rtl.h\"\n",
+                "/* For assemble_name, which the label macros \
+                 call.  */\n",
+                "#include \"output.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let varasm_include = Edit::Anchored {
         file: "gcc/varasm.cc".into(),
         anchor: Anchor::once(
@@ -13158,6 +13177,7 @@ backend_asm_declare_function_size (FILE *file,
     let transform = Transform {
         edits: vec![
             descriptor_fields,
+            descriptor_include,
             descriptor_thunks,
             descriptor_initializer,
             varasm_include,
@@ -13199,6 +13219,7 @@ backend_asm_declare_function_size (FILE *file,
 
     CommitPlan {
         slug: "p08-activate/46-function-label".into(),
+        style_allowances: vec!["dot, space, space, end of comment"],
         title: "Emit the function label through the active backend"
             .into(),
         body: vec![
@@ -13211,6 +13232,286 @@ backend_asm_declare_function_size (FILE *file,
              pair whole in the target's header context, with the \
              host's declare-or-label default folded into the label \
              capture, and varasm calls the active backend's."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+    }
+}
+
+
+/// Commit 47: final's operand output goes through the PRINT_OPERAND
+/// macro family for a port that has not moved to the print hooks;
+/// the host defaults expand them in the primary's context. Same
+/// shape as the FUNCTION_VALUE capture.
+fn print_operand_macros_commit() -> CommitPlan {
+    let descriptor_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c47-descriptor-fields",
+            r##"  void (*x_asm_declare_function_name) (FILE *, const char *, tree);
+  void (*x_asm_declare_function_size) (FILE *, const char *, tree);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  void (*x_asm_declare_function_name) (FILE *, const char *, tree);
+  void (*x_asm_declare_function_size) (FILE *, const char *, tree);
+
+  /* The PRINT_OPERAND macro family of a port that has not moved to
+     the print hooks; null when the port defines the hooks
+     instead.  */
+  void (*x_print_operand) (FILE *, rtx, int);
+  void (*x_print_operand_address) (FILE *, rtx);
+  bool (*x_print_operand_punct_valid_p) (unsigned char);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c47-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The PRINT_OPERAND macro family of a port that has not moved to
+   the print hooks.  */
+
+#ifdef PRINT_OPERAND
+static void
+backend_print_operand (FILE *file, rtx x, int code)
+{
+  PRINT_OPERAND (file, x, code);
+}
+#endif
+
+#ifdef PRINT_OPERAND_ADDRESS
+static void
+backend_print_operand_address (FILE *file, rtx x)
+{
+  PRINT_OPERAND_ADDRESS (file, x);
+}
+#endif
+
+#ifdef PRINT_OPERAND_PUNCT_VALID_P
+static bool
+backend_print_operand_punct_valid_p (unsigned char code)
+{
+  return PRINT_OPERAND_PUNCT_VALID_P (code);
+}
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c47-descriptor-initializer",
+            r##"  backend_asm_declare_function_name,
+#ifdef ASM_DECLARE_FUNCTION_SIZE
+  backend_asm_declare_function_size,
+#else
+  NULL,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  backend_asm_declare_function_name,
+#ifdef ASM_DECLARE_FUNCTION_SIZE
+  backend_asm_declare_function_size,
+#else
+  NULL,
+#endif
+
+#ifdef PRINT_OPERAND
+  backend_print_operand,
+#else
+  NULL,
+#endif
+#ifdef PRINT_OPERAND_ADDRESS
+  backend_print_operand_address,
+#else
+  NULL,
+#endif
+#ifdef PRINT_OPERAND_PUNCT_VALID_P
+  backend_print_operand_punct_valid_p,
+#else
+  NULL,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let operand_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c47-operand-route",
+            r##"#ifdef PRINT_OPERAND
+  PRINT_OPERAND (stream, x, code);
+#else
+  gcc_unreachable ();
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_print_operand != NULL)
+    {
+      this_target_backend->x_print_operand (stream, x, code);
+      return;
+    }
+  gcc_unreachable ();
+#else
+# ifdef PRINT_OPERAND
+  PRINT_OPERAND (stream, x, code);
+# else
+  gcc_unreachable ();
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let address_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c47-address-route",
+            r##"#ifdef PRINT_OPERAND_ADDRESS
+  PRINT_OPERAND_ADDRESS (stream, x);
+#else
+  gcc_unreachable ();
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_print_operand_address != NULL)
+    {
+      this_target_backend->x_print_operand_address (stream, x);
+      return;
+    }
+  gcc_unreachable ();
+#else
+# ifdef PRINT_OPERAND_ADDRESS
+  PRINT_OPERAND_ADDRESS (stream, x);
+# else
+  gcc_unreachable ();
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let punct_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c47-punct-route",
+            r##"#ifdef PRINT_OPERAND_PUNCT_VALID_P
+  return PRINT_OPERAND_PUNCT_VALID_P (code);
+#else
+  return false;
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_print_operand_punct_valid_p != NULL)
+    return this_target_backend->x_print_operand_punct_valid_p (code);
+  return false;
+#else
+# ifdef PRINT_OPERAND_PUNCT_VALID_P
+  return PRINT_OPERAND_PUNCT_VALID_P (code);
+# else
+  return false;
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_fields,
+            descriptor_thunks,
+            descriptor_initializer,
+            operand_route,
+            address_route,
+            punct_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members x_print_operand, \
+                 x_print_operand_address and \
+                 x_print_operand_punct_valid_p.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_print_operand"),
+                "New function; capture PRINT_OPERAND when the port \
+                 defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_print_operand_address"),
+                "New function; capture PRINT_OPERAND_ADDRESS when \
+                 the port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_print_operand_punct_valid_p"),
+                "New function; capture PRINT_OPERAND_PUNCT_VALID_P \
+                 when the port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_print_operand"),
+                "Read the capture of the active backend in a \
+                 multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_print_operand_address"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_print_operand_punct_valid_p"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/47-print-operand".into(),
+        title: "Capture the PRINT_OPERAND macro family in the \
+                backend descriptor"
+            .into(),
+        body: vec![
+            "A port that has not moved to the print hooks emits its \
+             operands through PRINT_OPERAND, PRINT_OPERAND_ADDRESS \
+             and PRINT_OPERAND_PUNCT_VALID_P, which the default \
+             hooks in targhooks.cc expand in the primary's context: \
+             with a hook-based primary the macros are not defined \
+             there at all, and m68k reached the gcc_unreachable \
+             behind its own macros while writing its first \
+             instruction. The same shape as the FUNCTION_VALUE \
+             capture: each descriptor captures the three macros in \
+             the target's header context when its port defines \
+             them, and the default hooks of a multi-target build \
+             read the active backend's capture."
                 .to_string(),
         ],
         transforms: vec![transform],
