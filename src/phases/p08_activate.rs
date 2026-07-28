@@ -70,6 +70,7 @@ impl Phase for Activation {
             print_operand_macros_commit(),
             asm_prefix_scalars_commit(),
             endianness_scalars_commit(),
+            reload_class_macros_commit(),
         ])
     }
 }
@@ -13890,6 +13891,387 @@ scalar_reg_words_big_endian (void)
              order and the printed image had its halves swapped. \
              Four more int scalars in the register-table capture, \
              flipped alongside the other layout scalars."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 50: the reload class and cost defaults expand another
+/// old-port macro family in the primary's context; with a hook-based
+/// primary every register move cost 2, so IRA parked m68k's double
+/// return value in the data registers. Capture the family.
+fn reload_class_macros_commit() -> CommitPlan {
+    let descriptor_fields = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c50-descriptor-fields",
+            r##"  void (*x_print_operand) (FILE *, rtx, int);
+  void (*x_print_operand_address) (FILE *, rtx);
+  bool (*x_print_operand_punct_valid_p) (unsigned char);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  void (*x_print_operand) (FILE *, rtx, int);
+  void (*x_print_operand_address) (FILE *, rtx);
+  bool (*x_print_operand_punct_valid_p) (unsigned char);
+
+  /* The reload class and cost macros of a port that has not moved
+     to the corresponding hooks; null when the port defines the
+     hooks instead.  */
+  int (*x_register_move_cost) (machine_mode, int, int);
+  unsigned char (*x_class_max_nregs) (int, machine_mode);
+  int (*x_preferred_reload_class) (rtx, int);
+  int (*x_secondary_reload_class) (int, int, machine_mode, rtx);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The reload class and cost macros of a port that has not moved
+   to the corresponding hooks.  */
+
+#ifdef REGISTER_MOVE_COST
+static int
+backend_register_move_cost (machine_mode mode ATTRIBUTE_UNUSED,
+			    int from, int to)
+{
+  return REGISTER_MOVE_COST (mode, (enum reg_class) from,
+			     (enum reg_class) to);
+}
+#endif
+
+#ifdef CLASS_MAX_NREGS
+static unsigned char
+backend_class_max_nregs (int rclass, machine_mode mode)
+{
+  /* The macros predate variable-sized modes.  */
+  fixed_size_mode fixed_mode = as_a <fixed_size_mode> (mode);
+  return (unsigned char) CLASS_MAX_NREGS ((enum reg_class) rclass,
+					  fixed_mode);
+}
+#endif
+
+#ifdef PREFERRED_RELOAD_CLASS
+static int
+backend_preferred_reload_class (rtx x, int rclass)
+{
+  return (int) PREFERRED_RELOAD_CLASS (x, (enum reg_class) rclass);
+}
+#endif
+
+#if defined SECONDARY_RELOAD_CLASS \
+  || defined SECONDARY_INPUT_RELOAD_CLASS \
+  || defined SECONDARY_OUTPUT_RELOAD_CLASS
+static int
+backend_secondary_reload_class (int in_p ATTRIBUTE_UNUSED, int rclass,
+				machine_mode mode, rtx x)
+{
+  enum reg_class result = NO_REGS;
+#if defined SECONDARY_INPUT_RELOAD_CLASS
+  if (in_p)
+    result = SECONDARY_INPUT_RELOAD_CLASS ((enum reg_class) rclass,
+					   mode, x);
+#elif defined SECONDARY_RELOAD_CLASS
+  if (in_p)
+    result = SECONDARY_RELOAD_CLASS ((enum reg_class) rclass, mode, x);
+#endif
+#if defined SECONDARY_OUTPUT_RELOAD_CLASS
+  if (!in_p)
+    result = SECONDARY_OUTPUT_RELOAD_CLASS ((enum reg_class) rclass,
+					    mode, x);
+#elif defined SECONDARY_RELOAD_CLASS
+  if (!in_p)
+    result = SECONDARY_RELOAD_CLASS ((enum reg_class) rclass, mode, x);
+#endif
+  return (int) result;
+}
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-descriptor-initializer",
+            r##"#ifdef PRINT_OPERAND_PUNCT_VALID_P
+  backend_print_operand_punct_valid_p,
+#else
+  NULL,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef PRINT_OPERAND_PUNCT_VALID_P
+  backend_print_operand_punct_valid_p,
+#else
+  NULL,
+#endif
+
+#ifdef REGISTER_MOVE_COST
+  backend_register_move_cost,
+#else
+  NULL,
+#endif
+#ifdef CLASS_MAX_NREGS
+  backend_class_max_nregs,
+#else
+  NULL,
+#endif
+#ifdef PREFERRED_RELOAD_CLASS
+  backend_preferred_reload_class,
+#else
+  NULL,
+#endif
+#if defined SECONDARY_RELOAD_CLASS \
+  || defined SECONDARY_INPUT_RELOAD_CLASS \
+  || defined SECONDARY_OUTPUT_RELOAD_CLASS
+  backend_secondary_reload_class,
+#else
+  NULL,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let move_cost_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-move-cost-route",
+            r##"#ifndef REGISTER_MOVE_COST
+  return 2;
+#else
+  return REGISTER_MOVE_COST (MACRO_MODE (mode),
+			     (enum reg_class) from, (enum reg_class) to);
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_register_move_cost != NULL)
+    return this_target_backend->x_register_move_cost (mode, (int) from,
+						      (int) to);
+  return 2;
+#else
+# ifndef REGISTER_MOVE_COST
+  return 2;
+# else
+  return REGISTER_MOVE_COST (MACRO_MODE (mode),
+			     (enum reg_class) from, (enum reg_class) to);
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let nregs_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-nregs-route",
+            r##"#ifdef CLASS_MAX_NREGS
+  return (unsigned char) CLASS_MAX_NREGS ((enum reg_class) rclass,
+					  MACRO_MODE (mode));
+#else
+  /* Targets with variable-sized modes must provide their own definition
+     of this hook.  */
+  unsigned int size = GET_MODE_SIZE (mode).to_constant ();
+  return (size + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_class_max_nregs != NULL)
+    return this_target_backend->x_class_max_nregs ((int) rclass, mode);
+  unsigned int size = GET_MODE_SIZE (mode).to_constant ();
+  return (size + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
+#else
+# ifdef CLASS_MAX_NREGS
+  return (unsigned char) CLASS_MAX_NREGS ((enum reg_class) rclass,
+					  MACRO_MODE (mode));
+# else
+  /* Targets with variable-sized modes must provide their own definition
+     of this hook.  */
+  unsigned int size = GET_MODE_SIZE (mode).to_constant ();
+  return (size + UNITS_PER_WORD - 1) / UNITS_PER_WORD;
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let preferred_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-preferred-route",
+            r##"#ifdef PREFERRED_RELOAD_CLASS
+  return (reg_class_t) PREFERRED_RELOAD_CLASS (x, (enum reg_class) rclass);
+#else
+  return rclass;
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_preferred_reload_class != NULL)
+    return (reg_class_t)
+      this_target_backend->x_preferred_reload_class (x, (int) rclass);
+  return rclass;
+#else
+# ifdef PREFERRED_RELOAD_CLASS
+  return (reg_class_t) PREFERRED_RELOAD_CLASS (x, (enum reg_class) rclass);
+# else
+  return rclass;
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let secondary_route = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c50-secondary-route",
+            r##"#ifdef SECONDARY_INPUT_RELOAD_CLASS
+  if (in_p)
+    rclass = SECONDARY_INPUT_RELOAD_CLASS (reload_class,
+					   MACRO_MODE (reload_mode), x);
+#endif
+#ifdef SECONDARY_OUTPUT_RELOAD_CLASS
+  if (! in_p)
+    rclass = SECONDARY_OUTPUT_RELOAD_CLASS (reload_class,
+					    MACRO_MODE (reload_mode), x);
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  if (this_target_backend->x_secondary_reload_class != NULL)
+    rclass = (enum reg_class)
+      this_target_backend->x_secondary_reload_class (in_p,
+						     (int) reload_class,
+						     reload_mode, x);
+#else
+# ifdef SECONDARY_INPUT_RELOAD_CLASS
+  if (in_p)
+    rclass = SECONDARY_INPUT_RELOAD_CLASS (reload_class,
+					   MACRO_MODE (reload_mode), x);
+# endif
+# ifdef SECONDARY_OUTPUT_RELOAD_CLASS
+  if (! in_p)
+    rclass = SECONDARY_OUTPUT_RELOAD_CLASS (reload_class,
+					    MACRO_MODE (reload_mode), x);
+# endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_fields,
+            descriptor_thunks,
+            descriptor_initializer,
+            move_cost_route,
+            nregs_route,
+            preferred_route,
+            secondary_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members x_register_move_cost, \
+                 x_class_max_nregs, x_preferred_reload_class and \
+                 x_secondary_reload_class.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_register_move_cost"),
+                "New function; capture REGISTER_MOVE_COST when the \
+                 port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_class_max_nregs"),
+                "New function; capture CLASS_MAX_NREGS when the \
+                 port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_preferred_reload_class"),
+                "New function; capture PREFERRED_RELOAD_CLASS when \
+                 the port defines it.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_secondary_reload_class"),
+                "New function; capture the secondary reload class \
+                 macros when the port defines any.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_register_move_cost"),
+                "Read the capture of the active backend in a \
+                 multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_class_max_nregs"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_preferred_reload_class"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/targhooks.cc",
+                Some("default_secondary_reload"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/50-reload-class-macros".into(),
+        title: "Capture the reload class and cost macros in the \
+                backend descriptor"
+            .into(),
+        body: vec![
+            "REGISTER_MOVE_COST, CLASS_MAX_NREGS, \
+             PREFERRED_RELOAD_CLASS and the secondary reload class \
+             macros are the register-allocation surface of a port \
+             that has not moved to the corresponding hooks, and the \
+             defaults in targhooks.cc expand them in the primary's \
+             context: with a hook-based primary every register move \
+             cost a flat 2, so IRA saw no reason to keep m68k's \
+             double return value out of the data registers and \
+             bounced it through them on every return. The captures \
+             follow the FUNCTION_VALUE shape; class numbers cross \
+             the boundary as integers, and the CLASS_MAX_NREGS \
+             capture converts to a fixed-size mode before expanding \
+             a macro that predates variable-sized ones."
                 .to_string(),
         ],
         transforms: vec![transform],
