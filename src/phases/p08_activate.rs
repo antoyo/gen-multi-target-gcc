@@ -9235,6 +9235,29 @@ fn constraint_ops_commit() -> CommitPlan {
         ),
     };
 
+    let descriptor_surface_define = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c31-descriptor-surface-define",
+            "#include \"config.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The descriptor captures the native target \
+                 surface; the routing\n",
+                "   headers must not send it back through the \
+                 descriptor.  The macro\n",
+                "   must precede every include: defaults.h reads \
+                 it, and tm.h pulls\n",
+                "   defaults.h in through backend.h.  */\n",
+                "#define MT_NATIVE_TARGET_SURFACE 1\n",
+                "\n",
+                "#include \"config.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let descriptor_include = Edit::Anchored {
         file: "gcc/target-backend-def.cc".into(),
         anchor: Anchor::once(
@@ -9243,11 +9266,6 @@ fn constraint_ops_commit() -> CommitPlan {
         ),
         operation: Operation::Replace(
             concat!(
-                "/* The descriptor captures the native target \
-                 surface; the routing\n",
-                "   headers must not send it back through the \
-                 descriptor.  */\n",
-                "#define MT_NATIVE_TARGET_SURFACE 1\n",
                 "#include \"tm_p.h\"\n",
                 "#include \"tm-preds-ops.h\"\n",
             )
@@ -9312,6 +9330,7 @@ fn constraint_ops_commit() -> CommitPlan {
         edits: vec![
             ops_header,
             descriptor_field,
+            descriptor_surface_define,
             descriptor_include,
             descriptor_adapters,
             descriptor_initializer,
