@@ -63,6 +63,7 @@ impl Phase for Activation {
             function_value_macros_commit(),
             frame_offset_ops_commit(),
             mode_switching_capture_commit(),
+            reload_eliminations_commit(),
         ])
     }
 }
@@ -12347,6 +12348,267 @@ extern const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
              from the active capture. A target without the capture \
              contributes no entities and the pass takes its existing \
              no-entities exit."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 43: reload — which only an old-reload port such as m68k
+/// still runs — keeps its own static image of ELIMINABLE_REGS and
+/// calls INITIAL_ELIMINATION_OFFSET directly, both in the primary's
+/// context. Route them exactly as lra-eliminations.cc already is.
+fn reload_eliminations_commit() -> CommitPlan {
+    let includes = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-includes",
+            "#include \"function-abi.h\"\n",
+        ),
+        operation: Operation::Replace(
+            r##"#include "function-abi.h"
+#include "target-backend.h"
+#include "register-tables.h"
+
+#if ENABLE_MULTI_TARGET
+/* The offsets must come from the target actually active.  */
+#undef INITIAL_ELIMINATION_OFFSET
+#define INITIAL_ELIMINATION_OFFSET(FROM, TO, OFFSET) \
+  this_target_backend->x_initial_elimination_offset ((FROM), (TO), \
+						     &(OFFSET))
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let pairs_table = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-pairs-table",
+            r##"/* This is an intermediate structure to initialize the table.  It has
+   exactly the members provided by ELIMINABLE_REGS.  */
+static const struct elim_table_1
+{
+  const int from;
+  const int to;
+} reg_eliminate_1[] =
+
+  /* Reload and LRA don't agree on how a multi-register frame pointer
+     is represented for elimination.  See avr.h for a use case.  */
+#ifdef RELOAD_ELIMINABLE_REGS
+  RELOAD_ELIMINABLE_REGS;
+#else
+  ELIMINABLE_REGS;
+#endif
+
+#define NUM_ELIMINABLE_REGS ARRAY_SIZE (reg_eliminate_1)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+/* The active target's elimination pairs; a static image of
+   ELIMINABLE_REGS would initialize before activation and bake the
+   primary's register numbers in.  A port with a reload-specific
+   RELOAD_ELIMINABLE_REGS would need its own capture; no enabled
+   port defines one.  */
+#define reg_eliminate_1 \
+  (this_target_backend->register_tables->x_eliminable_regs)
+#define NUM_ELIMINABLE_REGS \
+  ((size_t) this_target_backend->register_tables->x_eliminable_regs_count)
+#else
+/* This is an intermediate structure to initialize the table.  It has
+   exactly the members provided by ELIMINABLE_REGS.  */
+static const struct elim_table_1
+{
+  const int from;
+  const int to;
+} reg_eliminate_1[] =
+
+  /* Reload and LRA don't agree on how a multi-register frame pointer
+     is represented for elimination.  See avr.h for a use case.  */
+#ifdef RELOAD_ELIMINABLE_REGS
+  RELOAD_ELIMINABLE_REGS;
+#else
+  ELIMINABLE_REGS;
+#endif
+
+#define NUM_ELIMINABLE_REGS ARRAY_SIZE (reg_eliminate_1)
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let offsets_declaration = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-offsets-declaration",
+            r##"static poly_int64 (*offsets_at)[NUM_ELIMINABLE_REGS];
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+/* The elimination count is a runtime value, so the label table is
+   stored flat and OFFSETS_AT recovers the two-dimensional
+   indexing.  */
+static poly_int64 *offsets_at;
+#define OFFSETS_AT(LABEL, INDEX) \
+  offsets_at[(LABEL) * NUM_ELIMINABLE_REGS + (INDEX)]
+#else
+static poly_int64 (*offsets_at)[NUM_ELIMINABLE_REGS];
+#define OFFSETS_AT(LABEL, INDEX) offsets_at[(LABEL)][(INDEX)]
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let label_store = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-label-store",
+            r##"	    offsets_at[CODE_LABEL_NUMBER (x) - first_label_num][i]
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"	    OFFSETS_AT (CODE_LABEL_NUMBER (x) - first_label_num, i)
+"##.to_string(),
+        ),
+    };
+
+    let label_compare = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-label-compare",
+            r##"	  if (maybe_ne (offsets_at[CODE_LABEL_NUMBER (x) - first_label_num][i],
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"	  if (maybe_ne (OFFSETS_AT (CODE_LABEL_NUMBER (x) - first_label_num,
+				    i),
+"##.to_string(),
+        ),
+    };
+
+    let label_read = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-label-read",
+            r##"		 = offsets_at[label_nr - first_label_num][i];
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"		 = OFFSETS_AT (label_nr - first_label_num, i);
+"##.to_string(),
+        ),
+    };
+
+    let pair_cursor = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-pair-cursor",
+            r##"  struct elim_table *ep;
+  const struct elim_table_1 *ep1;
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  struct elim_table *ep;
+#if ENABLE_MULTI_TARGET
+  const struct mt_eliminable_pair *ep1;
+#else
+  const struct elim_table_1 *ep1;
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let offsets_allocation = Edit::Anchored {
+        file: "gcc/reload1.cc".into(),
+        anchor: Anchor::once(
+            "p08c43-offsets-allocation",
+            r##"  offsets_at = (poly_int64 (*)[NUM_ELIMINABLE_REGS])
+    xmalloc (num_labels * NUM_ELIMINABLE_REGS * sizeof (poly_int64));
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  offsets_at = (poly_int64 *)
+    xmalloc (num_labels * NUM_ELIMINABLE_REGS * sizeof (poly_int64));
+#else
+  offsets_at = (poly_int64 (*)[NUM_ELIMINABLE_REGS])
+    xmalloc (num_labels * NUM_ELIMINABLE_REGS * sizeof (poly_int64));
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            includes,
+            pairs_table,
+            offsets_declaration,
+            label_store,
+            label_compare,
+            label_read,
+            pair_cursor,
+            offsets_allocation,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/reload1.cc",
+                None,
+                "Include target-backend.h and register-tables.h; \
+                 read the elimination pairs and offsets of the \
+                 active backend in a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("OFFSETS_AT"),
+                "New macro; the label offset table is stored flat in \
+                 a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("set_label_offsets"),
+                "Use it.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("set_offsets_for_label"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("init_elim_table"),
+                "Walk the active backend's pairs in a multi-target \
+                 build.",
+            ),
+            LogEntry::new(
+                "gcc/reload1.cc",
+                Some("init_eliminable_invariants"),
+                "Allocate the label offset table flat in a \
+                 multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/43-reload-eliminations".into(),
+        title: "Read the elimination pairs from the active backend \
+                in reload"
+            .into(),
+        body: vec![
+            "reload, which only a port not yet moved to LRA still \
+             runs, keeps its own static image of ELIMINABLE_REGS and \
+             expands INITIAL_ELIMINATION_OFFSET directly, both in \
+             the primary's context: eliminating m68k's registers \
+             called the primary's offset function. The pairs and \
+             offsets are read from the active backend exactly as \
+             lra-eliminations.cc reads them, and the per-label \
+             offset table, whose row width was the compile-time \
+             pair count, is stored flat with the indexing recovered \
+             by a macro."
                 .to_string(),
         ],
         transforms: vec![transform],
