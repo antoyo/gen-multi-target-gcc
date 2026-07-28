@@ -6001,6 +6001,22 @@ fn absent_mode_guards_commit() -> CommitPlan {
         ),
     };
 
+    let floatn_plain = Edit::Anchored {
+        file: "gcc/targhooks.cc".into(),
+        anchor: Anchor::once(
+            "p08c14-floatn-plain",
+            r##"      if (cand.exists (&mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits == n
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"      if (cand.exists (&mode)
+	  && mode_present_p (mode)
+	  && REAL_MODE_FORMAT (mode)->ieee_bits == n
+"##.to_string(),
+        ),
+    };
+
     let complex_loop = Edit::Anchored {
         file: "gcc/tree.cc".into(),
         anchor: Anchor::once(
@@ -6020,7 +6036,8 @@ fn absent_mode_guards_commit() -> CommitPlan {
         ),
     };
     let transform = Transform {
-        edits: vec![floatn_first, floatn_second, complex_loop],
+        edits: vec![floatn_first, floatn_second, floatn_plain,
+                    complex_loop],
         log: vec![
             LogEntry::new(
                 "gcc/tree.cc",
