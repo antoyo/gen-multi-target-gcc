@@ -61,6 +61,7 @@ impl Phase for Activation {
             class_enumerator_scalars_commit(),
             dwarf_regmap_scalars_commit(),
             function_value_macros_commit(),
+            frame_offset_ops_commit(),
         ])
     }
 }
@@ -11697,6 +11698,345 @@ backend_function_value_regno_p (unsigned int regno)
              the target's header context when its port defines them, \
              and the default hooks of a multi-target build read the \
              active backend's capture."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 41: instantiate_virtual_regs and the host's default
+/// STACK_DYNAMIC_OFFSET expand the frame offset macro family in the
+/// primary's context; x86's ACCUMULATE_OUTGOING_ARGS reads its own
+/// function data through cfun->machine and crashed under a secondary.
+/// Capture the family in the descriptor, reached via a
+/// registry-installed active pointer, as the DWARF maps are.
+fn frame_offset_ops_commit() -> CommitPlan {
+    let ops_struct = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c41-ops-struct",
+            r##"  rtx (*x_incoming_return_addr_rtx) (void);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  rtx (*x_incoming_return_addr_rtx) (void);
+};
+
+/* The frame offset entry points, captured in the descriptor's
+   context: a port's ACCUMULATE_OUTGOING_ARGS may read the function
+   being compiled through cfun, and STACK_DYNAMIC_OFFSET builds on
+   it.  */
+
+struct mt_frame_offset_ops
+{
+  int (*x_accumulate_outgoing_args) (void);
+  HOST_WIDE_INT (*x_first_parm_offset) (const_tree);
+  HOST_WIDE_INT (*x_stack_pointer_offset) (void);
+
+  /* Null unless the port defines the STACK_DYNAMIC_OFFSET macro;
+     the host computes its own default from the members above
+     otherwise.  */
+  void (*x_stack_dynamic_offset) (const_tree, poly_int64 *);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c41-descriptor-field",
+            r##"  bool (*x_function_value_regno_p) (unsigned int);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  bool (*x_function_value_regno_p) (unsigned int);
+
+  /* The frame offset entry points (register-tables.h).  */
+  const struct mt_frame_offset_ops *frame_offset_ops;
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_include = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-descriptor-include",
+            "#include \"regs.h\"\n#include \"addresses.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"regs.h\"\n",
+                "#include \"addresses.h\"\n",
+                "/* For optimize_function_for_speed_p, which a \
+                 port's\n",
+                "   ACCUMULATE_OUTGOING_ARGS may read.  */\n",
+                "#include \"predict.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The frame offset entry points.  ACCUMULATE_OUTGOING_ARGS and
+   STACK_DYNAMIC_OFFSET may read the function being compiled, so the
+   family lives here rather than with the register-table scalars.  */
+
+static int
+backend_accumulate_outgoing_args (void)
+{
+  return ACCUMULATE_OUTGOING_ARGS;
+}
+
+static HOST_WIDE_INT
+backend_first_parm_offset (const_tree fndecl ATTRIBUTE_UNUSED)
+{
+  return FIRST_PARM_OFFSET (fndecl);
+}
+
+static HOST_WIDE_INT
+backend_stack_pointer_offset (void)
+{
+  return STACK_POINTER_OFFSET;
+}
+
+#ifdef STACK_DYNAMIC_OFFSET
+static void
+backend_stack_dynamic_offset (const_tree fndecl ATTRIBUTE_UNUSED,
+			      poly_int64 *offset)
+{
+  *offset = STACK_DYNAMIC_OFFSET (fndecl);
+}
+#endif
+
+static const struct mt_frame_offset_ops backend_frame_offset_ops =
+{
+  backend_accumulate_outgoing_args,
+  backend_first_parm_offset,
+  backend_stack_pointer_offset,
+#ifdef STACK_DYNAMIC_OFFSET
+  backend_stack_dynamic_offset,
+#else
+  NULL,
+#endif
+};
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-descriptor-initializer",
+            r##"#ifdef FUNCTION_VALUE_REGNO_P
+  backend_function_value_regno_p,
+#else
+  NULL,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef FUNCTION_VALUE_REGNO_P
+  backend_function_value_regno_p,
+#else
+  NULL,
+#endif
+
+  &backend_frame_offset_ops,
+};
+"##.to_string(),
+        ),
+    };
+
+    let registry_boot = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-registry-boot",
+            r##"const struct mt_dwarf_ops *mt_active_dwarf_ops;
+static const int mt_dwarf_ops_boot
+  = (mt_active_dwarf_ops = default_target_backend.dwarf_ops, 0);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"const struct mt_dwarf_ops *mt_active_dwarf_ops;
+static const int mt_dwarf_ops_boot
+  = (mt_active_dwarf_ops = default_target_backend.dwarf_ops, 0);
+
+const struct mt_frame_offset_ops *mt_active_frame_offset_ops;
+static const int mt_frame_offset_ops_boot
+  = (mt_active_frame_offset_ops
+     = default_target_backend.frame_offset_ops, 0);
+"##.to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-registry-install",
+            "  mt_active_dwarf_ops = backend->dwarf_ops;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_dwarf_ops = backend->dwarf_ops;\n",
+                "  mt_active_frame_offset_ops = \
+                 backend->frame_offset_ops;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c41-defaults-flips",
+            r##"#undef REGNO_OK_FOR_INDEX_P
+#define REGNO_OK_FOR_INDEX_P(REGNO) \
+  (this_target_backend->x_regno_ok_for_index_p (REGNO))
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef REGNO_OK_FOR_INDEX_P
+#define REGNO_OK_FOR_INDEX_P(REGNO) \
+  (this_target_backend->x_regno_ok_for_index_p (REGNO))
+extern const struct mt_frame_offset_ops *mt_active_frame_offset_ops;
+#undef ACCUMULATE_OUTGOING_ARGS
+#define ACCUMULATE_OUTGOING_ARGS \
+  (mt_active_frame_offset_ops->x_accumulate_outgoing_args ())
+#undef FIRST_PARM_OFFSET
+#define FIRST_PARM_OFFSET(FNDECL) \
+  (mt_active_frame_offset_ops->x_first_parm_offset (FNDECL))
+#undef STACK_POINTER_OFFSET
+#define STACK_POINTER_OFFSET \
+  (mt_active_frame_offset_ops->x_stack_pointer_offset ())
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let dynamic_offset_route = Edit::Anchored {
+        file: "gcc/function.cc".into(),
+        anchor: Anchor::once(
+            "p08c41-dynamic-offset-route",
+            r##"poly_int64
+get_stack_dynamic_offset ()
+{
+  return STACK_DYNAMIC_OFFSET (current_function_decl);
+}
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"poly_int64
+get_stack_dynamic_offset ()
+{
+#if ENABLE_MULTI_TARGET
+  /* A port that defines the macro is captured whole; for the rest
+     the default below reads the routed pieces.  */
+  if (mt_active_frame_offset_ops->x_stack_dynamic_offset != NULL)
+    {
+      poly_int64 offset;
+      mt_active_frame_offset_ops->x_stack_dynamic_offset
+	(current_function_decl, &offset);
+      return offset;
+    }
+#endif
+  return STACK_DYNAMIC_OFFSET (current_function_decl);
+}
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            ops_struct,
+            descriptor_field,
+            descriptor_include,
+            descriptor_thunks,
+            descriptor_initializer,
+            registry_boot,
+            registry_install,
+            defaults_flips,
+            dynamic_offset_route,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_frame_offset_ops"),
+                "New type.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member frame_offset_ops.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_frame_offset_ops"),
+                "New table; capture ACCUMULATE_OUTGOING_ARGS, \
+                 FIRST_PARM_OFFSET, STACK_POINTER_OFFSET and \
+                 STACK_DYNAMIC_OFFSET.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_frame_offset_ops"),
+                "New pointer; boot it to the primary's capture and \
+                 install the active backend's.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the family through the active capture in \
+                 multi-target host code.",
+            ),
+            LogEntry::new(
+                "gcc/function.cc",
+                Some("get_stack_dynamic_offset"),
+                "Read a whole-macro capture of the active backend \
+                 before the host default.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/41-frame-offset-ops".into(),
+        title: "Capture the frame offset macros in the backend \
+                descriptor"
+            .into(),
+        body: vec![
+            "instantiate_virtual_regs and the host's default \
+             STACK_DYNAMIC_OFFSET expand ACCUMULATE_OUTGOING_ARGS, \
+             FIRST_PARM_OFFSET and STACK_POINTER_OFFSET in the \
+             primary's context: x86's ACCUMULATE_OUTGOING_ARGS reads \
+             its own per-function data through cfun->machine, which \
+             holds a secondary's structure once one is active, and \
+             the first virtual-register instantiation crashed. Each \
+             descriptor captures the family in the target's header \
+             context and host code reaches it through a \
+             registry-installed active pointer, exactly as the DWARF \
+             register maps are. A port defining STACK_DYNAMIC_OFFSET \
+             itself is captured whole; for the rest \
+             get_stack_dynamic_offset computes the host default over \
+             the routed pieces."
                 .to_string(),
         ],
         transforms: vec![transform],
