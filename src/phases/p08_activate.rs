@@ -68,6 +68,8 @@ impl Phase for Activation {
             stack_regs_gate_commit(),
             function_label_capture_commit(),
             print_operand_macros_commit(),
+            asm_prefix_scalars_commit(),
+            endianness_scalars_commit(),
         ])
     }
 }
@@ -13512,6 +13514,382 @@ backend_print_operand_punct_valid_p (unsigned char code)
              the target's header context when its port defines \
              them, and the default hooks of a multi-target build \
              read the active backend's capture."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 48: asm_fprintf's %R/%L/%U/%I directives print the
+/// assembler prefix strings in the primary's context, so m68k lost
+/// its immediate '#' on every constant. Four string scalars, flipped
+/// like TYPE_OPERAND_FMT.
+fn asm_prefix_scalars_commit() -> CommitPlan {
+    let scalar_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c48-scalar-members",
+            r##"  int (*x_all_regs) (void);
+  int (*x_general_regs) (void);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  int (*x_all_regs) (void);
+  int (*x_general_regs) (void);
+  const char *(*x_register_prefix) (void);
+  const char *(*x_local_label_prefix) (void);
+  const char *(*x_user_label_prefix) (void);
+  const char *(*x_immediate_prefix) (void);
+};
+"##.to_string(),
+        ),
+    };
+
+    let scalar_thunks = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c48-scalar-thunks",
+            r##"static const struct mt_target_scalars target_scalars =
+"##,
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The assembler prefix strings; empty when the port defines none,
+   matching the hosts that print nothing then.  */
+
+static const char *
+scalar_register_prefix (void)
+{
+#ifdef REGISTER_PREFIX
+  return REGISTER_PREFIX;
+#else
+  return "";
+#endif
+}
+
+static const char *
+scalar_local_label_prefix (void)
+{
+#ifdef LOCAL_LABEL_PREFIX
+  return LOCAL_LABEL_PREFIX;
+#else
+  return "";
+#endif
+}
+
+static const char *
+scalar_user_label_prefix (void)
+{
+#ifdef USER_LABEL_PREFIX
+  return USER_LABEL_PREFIX;
+#else
+  return "";
+#endif
+}
+
+static const char *
+scalar_immediate_prefix (void)
+{
+#ifdef IMMEDIATE_PREFIX
+  return IMMEDIATE_PREFIX;
+#else
+  return "";
+#endif
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let scalar_table = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c48-scalar-table",
+            r##"  scalar_all_regs,
+  scalar_general_regs,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  scalar_all_regs,
+  scalar_general_regs,
+  scalar_register_prefix,
+  scalar_local_label_prefix,
+  scalar_user_label_prefix,
+  scalar_immediate_prefix,
+};
+"##.to_string(),
+        ),
+    };
+
+    let defaults_flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c48-defaults-flips",
+            r##"#undef GLOBAL_ASM_OP
+#define GLOBAL_ASM_OP (mt_active_target_scalars->x_global_asm_op ())
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef GLOBAL_ASM_OP
+#define GLOBAL_ASM_OP (mt_active_target_scalars->x_global_asm_op ())
+#undef REGISTER_PREFIX
+#define REGISTER_PREFIX \
+  (mt_active_target_scalars->x_register_prefix ())
+#undef LOCAL_LABEL_PREFIX
+#define LOCAL_LABEL_PREFIX \
+  (mt_active_target_scalars->x_local_label_prefix ())
+#undef USER_LABEL_PREFIX
+#define USER_LABEL_PREFIX \
+  (mt_active_target_scalars->x_user_label_prefix ())
+#undef IMMEDIATE_PREFIX
+#define IMMEDIATE_PREFIX \
+  (mt_active_target_scalars->x_immediate_prefix ())
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalar_members,
+            scalar_thunks,
+            scalar_table,
+            defaults_flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members x_register_prefix, \
+                 x_local_label_prefix, x_user_label_prefix and \
+                 x_immediate_prefix.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_register_prefix"),
+                "New function; capture REGISTER_PREFIX.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_local_label_prefix"),
+                "New function; capture LOCAL_LABEL_PREFIX.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_user_label_prefix"),
+                "New function; capture USER_LABEL_PREFIX.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_immediate_prefix"),
+                "New function; capture IMMEDIATE_PREFIX.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the four prefixes through the active capture \
+                 in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/48-asm-prefixes".into(),
+        title: "Read the assembler prefix strings from the active \
+                backend"
+            .into(),
+        body: vec![
+            "asm_fprintf's %R, %L, %U and %I directives print \
+             REGISTER_PREFIX, LOCAL_LABEL_PREFIX, USER_LABEL_PREFIX \
+             and IMMEDIATE_PREFIX in the primary's context, and \
+             m68k's operand output — which emits its immediate \
+             marker through %I — lost the '#' on every constant, \
+             since the primary defines no immediate prefix. Four \
+             more string scalars in the register-table capture, \
+             flipped in the same block as TYPE_OPERAND_FMT; a port \
+             without a prefix answers the empty string, matching a \
+             host that prints nothing for an undefined macro."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 49: the endianness macros are per-target values that host
+/// code read in the primary's context; invisible while every enabled
+/// target was little-endian, wrong for m68k's big-endian doubles.
+/// Four more int scalars.
+fn endianness_scalars_commit() -> CommitPlan {
+    let scalar_members = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c49-scalar-members",
+            r##"  const char *(*x_immediate_prefix) (void);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  const char *(*x_immediate_prefix) (void);
+  int (*x_bytes_big_endian) (void);
+  int (*x_words_big_endian) (void);
+  int (*x_float_words_big_endian) (void);
+  int (*x_reg_words_big_endian) (void);
+};
+"##.to_string(),
+        ),
+    };
+
+    let scalar_thunks = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c49-scalar-thunks",
+            r##"static const struct mt_target_scalars target_scalars =
+"##,
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The endianness of the target's memory and register words.  */
+
+static int
+scalar_bytes_big_endian (void)
+{
+  return BYTES_BIG_ENDIAN != 0;
+}
+
+static int
+scalar_words_big_endian (void)
+{
+  return WORDS_BIG_ENDIAN != 0;
+}
+
+static int
+scalar_float_words_big_endian (void)
+{
+  return FLOAT_WORDS_BIG_ENDIAN != 0;
+}
+
+static int
+scalar_reg_words_big_endian (void)
+{
+  return REG_WORDS_BIG_ENDIAN != 0;
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let scalar_table = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c49-scalar-table",
+            r##"  scalar_immediate_prefix,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  scalar_immediate_prefix,
+  scalar_bytes_big_endian,
+  scalar_words_big_endian,
+  scalar_float_words_big_endian,
+  scalar_reg_words_big_endian,
+};
+"##.to_string(),
+        ),
+    };
+
+    let defaults_flips = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c49-defaults-flips",
+            r##"#undef IMMEDIATE_PREFIX
+#define IMMEDIATE_PREFIX \
+  (mt_active_target_scalars->x_immediate_prefix ())
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef IMMEDIATE_PREFIX
+#define IMMEDIATE_PREFIX \
+  (mt_active_target_scalars->x_immediate_prefix ())
+#undef BYTES_BIG_ENDIAN
+#define BYTES_BIG_ENDIAN \
+  (mt_active_target_scalars->x_bytes_big_endian ())
+#undef WORDS_BIG_ENDIAN
+#define WORDS_BIG_ENDIAN \
+  (mt_active_target_scalars->x_words_big_endian ())
+#undef FLOAT_WORDS_BIG_ENDIAN
+#define FLOAT_WORDS_BIG_ENDIAN \
+  (mt_active_target_scalars->x_float_words_big_endian ())
+#undef REG_WORDS_BIG_ENDIAN
+#define REG_WORDS_BIG_ENDIAN \
+  (mt_active_target_scalars->x_reg_words_big_endian ())
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalar_members,
+            scalar_thunks,
+            scalar_table,
+            defaults_flips,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New members x_bytes_big_endian, \
+                 x_words_big_endian, x_float_words_big_endian and \
+                 x_reg_words_big_endian.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_bytes_big_endian"),
+                "New function; capture BYTES_BIG_ENDIAN.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_words_big_endian"),
+                "New function; capture WORDS_BIG_ENDIAN.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_float_words_big_endian"),
+                "New function; capture FLOAT_WORDS_BIG_ENDIAN.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_reg_words_big_endian"),
+                "New function; capture REG_WORDS_BIG_ENDIAN.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route the endianness macros through the active \
+                 capture in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/49-endianness".into(),
+        title: "Read the endianness macros from the active backend"
+            .into(),
+        body: vec![
+            "BYTES_BIG_ENDIAN, WORDS_BIG_ENDIAN, \
+             FLOAT_WORDS_BIG_ENDIAN and REG_WORDS_BIG_ENDIAN are \
+             per-target values that host code read in the primary's \
+             context — invisible while every enabled target agreed \
+             with the primary's little-endian answers, and wrong the \
+             moment big-endian m68k emitted a double constant: \
+             real_to_target composed the words in the primary's \
+             order and the printed image had its halves swapped. \
+             Four more int scalars in the register-table capture, \
+             flipped alongside the other layout scalars."
                 .to_string(),
         ],
         transforms: vec![transform],
