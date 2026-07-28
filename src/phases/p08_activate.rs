@@ -11147,9 +11147,14 @@ fn dwarf_regmap_scalars_commit() -> CommitPlan {
     let edits = vec![
         Edit::Anchored {
             file: "gcc/defaults.h".into(),
-            anchor: Anchor::once("p08c39-guard", r##"#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)   && !defined (IN_TARGET_CODE)   && !defined (MT_NATIVE_REGISTER_CONSTANTS)
+            anchor: Anchor::once("p08c39-guard", r##"#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS)
 "##),
-            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)   && !defined (IN_TARGET_CODE)   && !defined (MT_NATIVE_REGISTER_CONSTANTS)   && !defined (MT_NATIVE_TARGET_SURFACE)
+            operation: Operation::Replace(r##"#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
 "##.to_string()),
         },
         Edit::Anchored {
