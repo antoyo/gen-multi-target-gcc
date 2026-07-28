@@ -11774,10 +11774,11 @@ struct mt_frame_offset_ops
             concat!(
                 "#include \"regs.h\"\n",
                 "#include \"addresses.h\"\n",
-                "/* For optimize_function_for_speed_p, which a \
-                 port's\n",
+                "/* For optimize_function_for_speed_p and crtl, \
+                 which a port's\n",
                 "   ACCUMULATE_OUTGOING_ARGS may read.  */\n",
                 "#include \"predict.h\"\n",
+                "#include \"emit-rtl.h\"\n",
             )
             .to_string(),
         ),
