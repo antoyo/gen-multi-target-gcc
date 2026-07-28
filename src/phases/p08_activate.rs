@@ -62,6 +62,7 @@ impl Phase for Activation {
             dwarf_regmap_scalars_commit(),
             function_value_macros_commit(),
             frame_offset_ops_commit(),
+            mode_switching_capture_commit(),
         ])
     }
 }
@@ -12038,6 +12039,314 @@ get_stack_dynamic_offset ()
              itself is captured whole; for the rest \
              get_stack_dynamic_offset computes the host default over \
              the routed pieces."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 42: the mode-switching pass is compiled against the
+/// primary's OPTIMIZE_MODE_SWITCHING and entity table, so it ran the
+/// primary's entities into the active target's hooks — a crash for a
+/// target without mode switching, the wrong entity numbering for one
+/// with its own (aarch64's SME state machine). Capture the whole
+/// entity surface in the descriptor.
+fn mode_switching_capture_commit() -> CommitPlan {
+    let ops_struct = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c42-ops-struct",
+            r##"  void (*x_stack_dynamic_offset) (const_tree, poly_int64 *);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  void (*x_stack_dynamic_offset) (const_tree, poly_int64 *);
+};
+
+/* The mode-switching entity table, captured in the descriptor's
+   context.  */
+
+struct mt_mode_switching_ops
+{
+  int (*x_n_entities) (void);
+  int (*x_num_modes) (int);
+  int (*x_optimize_p) (int);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c42-descriptor-field",
+            r##"  /* The frame offset entry points (register-tables.h).  */
+  const struct mt_frame_offset_ops *frame_offset_ops;
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  /* The frame offset entry points (register-tables.h).  */
+  const struct mt_frame_offset_ops *frame_offset_ops;
+
+  /* The mode-switching entity table (register-tables.h); null when
+     the port defines no mode switching.  */
+  const struct mt_mode_switching_ops *mode_switching_ops;
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunks = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c42-descriptor-thunks",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* The mode-switching entity table, captured when the port defines
+   one; the pass walks the active target's entities.  */
+#ifdef OPTIMIZE_MODE_SWITCHING
+static const int backend_mode_switching_modes[] =
+  NUM_MODES_FOR_MODE_SWITCHING;
+
+static int
+backend_mode_switching_n_entities (void)
+{
+  return ARRAY_SIZE (backend_mode_switching_modes);
+}
+
+static int
+backend_mode_switching_num_modes (int entity)
+{
+  return backend_mode_switching_modes[entity];
+}
+
+static int
+backend_optimize_mode_switching (int entity)
+{
+  return OPTIMIZE_MODE_SWITCHING (entity) != 0;
+}
+
+static const struct mt_mode_switching_ops backend_mode_switching_ops
+  = {
+      backend_mode_switching_n_entities,
+      backend_mode_switching_num_modes,
+      backend_optimize_mode_switching,
+    };
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c42-descriptor-initializer",
+            r##"
+  &backend_frame_offset_ops,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"
+  &backend_frame_offset_ops,
+
+#ifdef OPTIMIZE_MODE_SWITCHING
+  &backend_mode_switching_ops,
+#else
+  NULL,
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let registry_boot = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c42-registry-boot",
+            r##"const struct mt_frame_offset_ops *mt_active_frame_offset_ops;
+static const int mt_frame_offset_ops_boot
+  = (mt_active_frame_offset_ops
+     = default_target_backend.frame_offset_ops, 0);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"const struct mt_frame_offset_ops *mt_active_frame_offset_ops;
+static const int mt_frame_offset_ops_boot
+  = (mt_active_frame_offset_ops
+     = default_target_backend.frame_offset_ops, 0);
+
+const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
+static const int mt_mode_switching_ops_boot
+  = (mt_active_mode_switching_ops
+     = default_target_backend.mode_switching_ops, 0);
+"##.to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c42-registry-install",
+            "  mt_active_frame_offset_ops = \
+             backend->frame_offset_ops;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_frame_offset_ops = \
+                 backend->frame_offset_ops;\n",
+                "  mt_active_mode_switching_ops = \
+                 backend->mode_switching_ops;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c42-defaults-flip",
+            r##"#undef STACK_POINTER_OFFSET
+#define STACK_POINTER_OFFSET \
+  (mt_active_frame_offset_ops->x_stack_pointer_offset ())
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef STACK_POINTER_OFFSET
+#define STACK_POINTER_OFFSET \
+  (mt_active_frame_offset_ops->x_stack_pointer_offset ())
+extern const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
+/* Only a primary with mode switching compiles the pass body; the
+   pass sizes its tables from the active capture.  */
+#ifdef OPTIMIZE_MODE_SWITCHING
+#undef OPTIMIZE_MODE_SWITCHING
+#define OPTIMIZE_MODE_SWITCHING(ENTITY) \
+  (mt_active_mode_switching_ops != NULL \
+   && mt_active_mode_switching_ops->x_optimize_p ((int) (ENTITY)) != 0)
+#endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let pass_tables = Edit::Anchored {
+        file: "gcc/mode-switching.cc".into(),
+        anchor: Anchor::once(
+            "p08c42-pass-tables",
+            r##"  static const int num_modes[] = NUM_MODES_FOR_MODE_SWITCHING;
+#define N_ENTITIES ARRAY_SIZE (num_modes)
+  int entity_map[N_ENTITIES] = {};
+  struct bb_info *bb_info[N_ENTITIES] = {};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  /* The active backend's entity table; a target without mode
+     switching contributes no entities.  */
+  const int n_entities_bound
+    = (mt_active_mode_switching_ops != NULL
+       ? mt_active_mode_switching_ops->x_n_entities () : 0);
+  int *num_modes = XALLOCAVEC (int, n_entities_bound);
+  int *entity_map = XALLOCAVEC (int, n_entities_bound);
+  struct bb_info **bb_info
+    = XALLOCAVEC (struct bb_info *, n_entities_bound);
+  for (e = 0; e < n_entities_bound; e++)
+    {
+      num_modes[e] = mt_active_mode_switching_ops->x_num_modes (e);
+      entity_map[e] = 0;
+      bb_info[e] = NULL;
+    }
+#define N_ENTITIES n_entities_bound
+#else
+  static const int num_modes[] = NUM_MODES_FOR_MODE_SWITCHING;
+#define N_ENTITIES ARRAY_SIZE (num_modes)
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            ops_struct,
+            descriptor_field,
+            descriptor_thunks,
+            descriptor_initializer,
+            registry_boot,
+            registry_install,
+            defaults_flip,
+            pass_tables,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_mode_switching_ops"),
+                "New type.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member mode_switching_ops.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_mode_switching_ops"),
+                "New table; capture OPTIMIZE_MODE_SWITCHING and \
+                 NUM_MODES_FOR_MODE_SWITCHING when the port defines \
+                 them.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_mode_switching_ops"),
+                "New pointer; boot it to the primary's capture and \
+                 install the active backend's.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route OPTIMIZE_MODE_SWITCHING through the active \
+                 capture in multi-target host code.",
+            ),
+            LogEntry::new(
+                "gcc/mode-switching.cc",
+                Some("optimize_mode_switching"),
+                "Size the entity tables from the active capture in \
+                 a multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/42-mode-switching".into(),
+        title: "Route the mode-switching entities through the active \
+                backend"
+            .into(),
+        body: vec![
+            "The mode-switching pass is compiled against the \
+             primary's OPTIMIZE_MODE_SWITCHING and \
+             NUM_MODES_FOR_MODE_SWITCHING, so with a secondary \
+             active it walked the primary's entities into the \
+             secondary's hooks: a crash for a target without mode \
+             switching, and the wrong entity numbering for one with \
+             entities of its own, as aarch64's SME state machine \
+             has. Each descriptor captures the whole entity surface \
+             — count, per-entity mode count and the predicate — when \
+             its port defines one, and the pass sizes its tables \
+             from the active capture. A target without the capture \
+             contributes no entities and the pass takes its existing \
+             no-entities exit."
                 .to_string(),
         ],
         transforms: vec![transform],
