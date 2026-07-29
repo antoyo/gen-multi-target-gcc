@@ -80,6 +80,7 @@ impl Phase for Activation {
             sign_compare_masks_commit(),
             sign_compare_masks_two_commit(),
             sign_compare_sites_commit(),
+            ctor_section_defaults_commit(),
         ])
     }
 }
@@ -15967,6 +15968,93 @@ fn sign_compare_sites_commit() -> CommitPlan {
              scalar before comparing against an unsigned operand \
              cast the bound instead, which is a no-op for a \
              single-target compiler whose bound is a constant."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 60: the .ctors/.dtors output defaults are compiled only
+/// when the primary defines the section directives, but a
+/// secondary's port code references them on its (unreached)
+/// fallback paths and the lto1 link of a bootstrap failed. Compile
+/// them whenever the build is multi-target.
+fn ctor_section_defaults_commit() -> CommitPlan {
+    let dtor_guard = Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c60-dtor-guard",
+            r##"#ifdef DTORS_SECTION_ASM_OP
+void
+default_dtor_section_asm_out_destructor (rtx symbol,
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if defined (DTORS_SECTION_ASM_OP) || ENABLE_MULTI_TARGET
+void
+default_dtor_section_asm_out_destructor (rtx symbol,
+"##.to_string(),
+        ),
+    };
+
+    let ctor_guard = Edit::Anchored {
+        file: "gcc/varasm.cc".into(),
+        anchor: Anchor::once(
+            "p08c60-ctor-guard",
+            r##"#ifdef CTORS_SECTION_ASM_OP
+void
+default_ctor_section_asm_out_constructor (rtx symbol,
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"/* In a multi-target compiler a port may reference these on paths
+   its own configuration never reaches; the sections stay null when
+   the primary defines no directive.  */
+#if defined (CTORS_SECTION_ASM_OP) || ENABLE_MULTI_TARGET
+void
+default_ctor_section_asm_out_constructor (rtx symbol,
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![dtor_guard, ctor_guard],
+        log: vec![
+            LogEntry::new(
+                "gcc/varasm.cc",
+                Some("default_ctor_section_asm_out_constructor"),
+                "Compile in a multi-target build regardless of the \
+                 primary's section directives.",
+            ),
+            LogEntry::new(
+                "gcc/varasm.cc",
+                Some("default_dtor_section_asm_out_destructor"),
+                "Likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/60-ctor-section-defaults".into(),
+        title: "Compile the .ctors output defaults in a multi-target \
+                build"
+            .into(),
+        body: vec![
+            "default_ctor_section_asm_out_constructor and its \
+             destructor twin are compiled only when the primary \
+             defines the .ctors and .dtors directives, but a \
+             secondary's port code may reference them on fallback \
+             paths its own configuration never reaches at runtime, \
+             and an unoptimized stage keeps the references: the \
+             lto1 link of a multi-target bootstrap failed against \
+             aarch64's constructor fallback. The definitions are \
+             compiled whenever the build is multi-target; the \
+             unnamed sections they use stay null when the primary \
+             defines no directive, on paths only a port that uses \
+             them would take."
                 .to_string(),
         ],
         transforms: vec![transform],
