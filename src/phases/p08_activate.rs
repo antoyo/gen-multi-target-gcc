@@ -71,6 +71,8 @@ impl Phase for Activation {
             asm_prefix_scalars_commit(),
             endianness_scalars_commit(),
             reload_class_macros_commit(),
+            add_clobbers_routing_commit(),
+            target_pass_gating_commit(),
         ])
     }
 }
@@ -14272,6 +14274,488 @@ backend_secondary_reload_class (int in_p ATTRIBUTE_UNUSED, int rclass,
              the boundary as integers, and the CLASS_MAX_NREGS \
              capture converts to a fixed-size mode before expanding \
              a macro that predates variable-sized ones."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 51: the clobber-completion companions of the generated
+/// recognizer were never routed, and rtl-ssa's explicitly qualified
+/// ::recog bypassed the converted surface: fwprop recognized a
+/// secondary's insns with the primary's tables at -O2.
+fn add_clobbers_routing_commit() -> CommitPlan {
+    let descriptor_members = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c51-descriptor-members",
+            r##"  rtx_insn *(*split_insns) (rtx, rtx_insn *);
+  rtx_insn *(*peephole2_insns) (rtx, rtx_insn *, int *);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  rtx_insn *(*split_insns) (rtx, rtx_insn *);
+  rtx_insn *(*peephole2_insns) (rtx, rtx_insn *, int *);
+  void (*add_clobbers) (rtx, int);
+  bool (*added_clobbers_hard_reg_p) (int);
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_externs = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-descriptor-externs",
+            r##"extern rtx_insn *MT_RENAMED (split_insns) (rtx, rtx_insn *);
+extern rtx_insn *MT_RENAMED (peephole2_insns) (rtx, rtx_insn *, int *);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"extern rtx_insn *MT_RENAMED (split_insns) (rtx, rtx_insn *);
+extern rtx_insn *MT_RENAMED (peephole2_insns) (rtx, rtx_insn *, int *);
+extern void MT_RENAMED (add_clobbers) (rtx, int);
+extern bool MT_RENAMED (added_clobbers_hard_reg_p) (int);
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-descriptor-initializer",
+            r##"  MT_RENAMED (split_insns),
+  MT_RENAMED (peephole2_insns),
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  MT_RENAMED (split_insns),
+  MT_RENAMED (peephole2_insns),
+  MT_RENAMED (add_clobbers),
+  MT_RENAMED (added_clobbers_hard_reg_p),
+"##.to_string(),
+        ),
+    };
+
+    let recog_wrappers = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p08c51-recog-wrappers",
+            r##"inline rtx_insn *
+target_backend_peephole2_insns (rtx pattern, rtx_insn *insn,
+				int *pmatch_len)
+{
+#if ENABLE_MULTI_TARGET
+  return this_target_backend->peephole2_insns (pattern, insn, pmatch_len);
+#else
+  return peephole2_insns (pattern, insn, pmatch_len);
+#endif
+}
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"inline rtx_insn *
+target_backend_peephole2_insns (rtx pattern, rtx_insn *insn,
+				int *pmatch_len)
+{
+#if ENABLE_MULTI_TARGET
+  return this_target_backend->peephole2_insns (pattern, insn, pmatch_len);
+#else
+  return peephole2_insns (pattern, insn, pmatch_len);
+#endif
+}
+
+inline void
+target_backend_add_clobbers (rtx pattern, int icode)
+{
+#if ENABLE_MULTI_TARGET
+  this_target_backend->add_clobbers (pattern, icode);
+#else
+  add_clobbers (pattern, icode);
+#endif
+}
+
+inline bool
+target_backend_added_clobbers_hard_reg_p (int icode)
+{
+#if ENABLE_MULTI_TARGET
+  return this_target_backend->added_clobbers_hard_reg_p (icode);
+#else
+  return added_clobbers_hard_reg_p (icode);
+#endif
+}
+"##.to_string(),
+        ),
+    };
+
+    let ssa_recog_site = Edit::Anchored {
+        file: "gcc/rtl-ssa/changes.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-ssa-recog-site",
+            "      icode = ::recog (pat, rtl, &num_clobbers);\n",
+        ),
+        operation: Operation::Replace(
+            "      icode = target_backend_recog (pat, rtl, \
+             &num_clobbers);\n"
+                .to_string(),
+        ),
+    };
+
+    let ssa_clobbers_site = Edit::Anchored {
+        file: "gcc/rtl-ssa/changes.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-ssa-clobbers-site",
+            "      add_clobbers (newpat, icode);\n",
+        ),
+        operation: Operation::Replace(
+            "      target_backend_add_clobbers (newpat, icode);\n"
+                .to_string(),
+        ),
+    };
+
+    let recog_sites = Edit::Anchored {
+        file: "gcc/recog.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-recog-sites",
+            r##"      if (added_clobbers_hard_reg_p (icode))
+	return true;
+
+      newpat = gen_rtx_PARALLEL (VOIDmode, rtvec_alloc (num_clobbers + 1));
+      XVECEXP (newpat, 0, 0) = pat;
+      add_clobbers (newpat, icode);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"      if (target_backend_added_clobbers_hard_reg_p (icode))
+	return true;
+
+      newpat = gen_rtx_PARALLEL (VOIDmode, rtvec_alloc (num_clobbers + 1));
+      XVECEXP (newpat, 0, 0) = pat;
+      target_backend_add_clobbers (newpat, icode);
+"##.to_string(),
+        ),
+    };
+
+    let combine_site = Edit::Anchored {
+        file: "gcc/combine.cc".into(),
+        anchor: Anchor::once(
+            "p08c51-combine-site",
+            "      add_clobbers (newpat, insn_code_number);\n",
+        ),
+        operation: Operation::Replace(
+            "      target_backend_add_clobbers (newpat, \
+             insn_code_number);\n"
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_members,
+            descriptor_externs,
+            descriptor_initializer,
+            recog_wrappers,
+            ssa_recog_site,
+            ssa_clobbers_site,
+            recog_sites,
+            combine_site,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New members add_clobbers and \
+                 added_clobbers_hard_reg_p.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                None,
+                "Declare and install the renamed pair.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                Some("target_backend_add_clobbers"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                Some("target_backend_added_clobbers_hard_reg_p"),
+                "New function.",
+            ),
+            LogEntry::new(
+                "gcc/recog.cc",
+                Some("insn_invalid_p"),
+                "Complete clobbers through the active backend.",
+            ),
+            LogEntry::new(
+                "gcc/rtl-ssa/changes.cc",
+                Some("recog_level2"),
+                "Recognize and complete clobbers through the active \
+                 backend.",
+            ),
+            LogEntry::new(
+                "gcc/combine.cc",
+                Some("recog_for_combine_1"),
+                "Complete clobbers through the active backend.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/51-add-clobbers".into(),
+        title: "Route the clobber-completion entry points through \
+                the active backend"
+            .into(),
+        body: vec![
+            "recog's companions add_clobbers and \
+             added_clobbers_hard_reg_p are generated per target but \
+             were never routed, and rtl-ssa's explicitly qualified \
+             ::recog call bypassed the converted recognizer surface \
+             entirely: at -O2, forward propagation recognized a \
+             secondary's instructions with the primary's recognizer \
+             and walked the mismatched code number into the \
+             extractor. The pair joins the descriptor's generated \
+             entry points, and the four host call sites go through \
+             the backend wrappers."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 52: the primary's port passes are woven into the pass
+/// manager at build time and their gates ran — reading the primary's
+/// options — whatever target was active. The pass-instances
+/// generator marks target-inserted instances and the gate skips
+/// them, unevaluated, for any other backend.
+fn target_pass_gating_commit() -> CommitPlan {
+    let awk_record = Edit::Anchored {
+        file: "gcc/gen-pass-instances.awk".into(),
+        anchor: Anchor::once(
+            "p08c52-awk-record",
+            r##"  arg3 = args[3];
+  sub(/^[ \t]*/, "", arg3);
+  new_line = prefix "NEXT_PASS (" arg3;
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  arg3 = args[3];
+  sub(/^[ \t]*/, "", arg3);
+  inserted_name = arg3;
+  sub(/[ \t]*,.*$/, "", inserted_name);
+  if (!(inserted_name in target_inserted_names))
+    {
+      target_inserted_names[inserted_name] = 1;
+      target_inserted_order[++target_inserted_count] = inserted_name;
+    }
+  new_line = prefix "NEXT_PASS (" arg3;
+"##.to_string(),
+        ),
+    };
+
+    let awk_emit = Edit::Anchored {
+        file: "gcc/gen-pass-instances.awk".into(),
+        anchor: Anchor::once(
+            "p08c52-awk-emit",
+            r##"  # print out the #undefs
+  print "#undef INSERT_PASSES_AFTER"
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  # Mark the instances the target's own passes.def inserted; a
+  # multi-target compiler must not run them for another backend.
+  for (i = 1; i <= target_inserted_count; i++)
+    {
+      name = target_inserted_order[i];
+      for (j = 1; j <= pass_final_counts[name]; j++)
+	printf "TARGET_INSERTED_PASS (%s, %d)\n", name, j;
+    }
+  # print out the #undefs
+  print "#undef INSERT_PASSES_AFTER"
+  print "#undef TARGET_INSERTED_PASS"
+"##.to_string(),
+        ),
+    };
+
+    let pass_field = Edit::Anchored {
+        file: "gcc/tree-pass.h".into(),
+        anchor: Anchor::once(
+            "p08c52-pass-field",
+            r##"protected:
+  gcc::context *m_ctxt;
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"protected:
+  gcc::context *m_ctxt;
+
+#if ENABLE_MULTI_TARGET
+public:
+  /* Whether the primary's own passes.def inserted this instance;
+     it must not run for another active backend.  */
+  bool mt_target_inserted = false;
+#endif
+};
+"##.to_string(),
+        ),
+    };
+
+    let zero_context = Edit::Anchored {
+        file: "gcc/passes.cc".into(),
+        anchor: Anchor::once(
+            "p08c52-zero-context",
+            r##"#define NEXT_PASS_WITH_ARGS(PASS, NUM, ...) NEXT_PASS (PASS, NUM)
+#define TERMINATE_PASS_LIST(PASS)
+#include "pass-instances.def"
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#define NEXT_PASS_WITH_ARGS(PASS, NUM, ...) NEXT_PASS (PASS, NUM)
+#define TERMINATE_PASS_LIST(PASS)
+#define TARGET_INSERTED_PASS(PASS, NUM)
+#include "pass-instances.def"
+"##.to_string(),
+        ),
+    };
+
+    let build_context = Edit::Anchored {
+        file: "gcc/passes.cc".into(),
+        anchor: Anchor::once(
+            "p08c52-build-context",
+            r##"	  i++;					\
+	}						\
+    } while (0)
+
+#include "pass-instances.def"
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"	  i++;					\
+	}						\
+    } while (0)
+
+#if ENABLE_MULTI_TARGET
+#define TARGET_INSERTED_PASS(PASS, NUM) \
+  m_ ## PASS ## _ ## NUM->mt_target_inserted = true;
+#else
+#define TARGET_INSERTED_PASS(PASS, NUM)
+#endif
+
+#include "pass-instances.def"
+"##.to_string(),
+        ),
+    };
+
+    let passes_include = Edit::Anchored {
+        file: "gcc/passes.cc".into(),
+        anchor: Anchor::once(
+            "p08c52-passes-include",
+            "#include \"stringpool.h\"\n#include \"attribs.h\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"stringpool.h\"\n",
+                "#include \"attribs.h\"\n",
+                "#include \"target-backend.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let gate_check = Edit::Anchored {
+        file: "gcc/passes.cc".into(),
+        anchor: Anchor::once(
+            "p08c52-gate-check",
+            r##"  gate_status = pass->gate (cfun);
+  gate_status = override_gate_status (pass, current_function_decl, gate_status);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  /* A pass the primary's port inserted must not run — nor evaluate
+     its gate, which reads the primary's options — for another
+     active backend.  */
+  if (pass->mt_target_inserted
+      && this_target_backend != &default_target_backend)
+    gate_status = false;
+  else
+    gate_status = pass->gate (cfun);
+#else
+  gate_status = pass->gate (cfun);
+#endif
+  gate_status = override_gate_status (pass, current_function_decl, gate_status);
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            awk_record,
+            awk_emit,
+            pass_field,
+            zero_context,
+            build_context,
+            passes_include,
+            gate_check,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/gen-pass-instances.awk",
+                Some("insert_remove_pass"),
+                "Record the pass names the target's passes.def \
+                 inserts.",
+            ),
+            LogEntry::new(
+                "gcc/gen-pass-instances.awk",
+                Some("END"),
+                "Emit a TARGET_INSERTED_PASS marker per inserted \
+                 instance.",
+            ),
+            LogEntry::new(
+                "gcc/tree-pass.h",
+                Some("opt_pass"),
+                "New member mt_target_inserted in a multi-target \
+                 build.",
+            ),
+            LogEntry::new(
+                "gcc/passes.cc",
+                Some("pass_manager::pass_manager"),
+                "Flag the marked instances in a multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/passes.cc",
+                Some("execute_one_pass"),
+                "Skip a target-inserted pass, gate unevaluated, when \
+                 another backend is active.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/52-target-pass-gating".into(),
+        title: "Gate the primary's inserted passes on the active \
+                backend"
+            .into(),
+        body: vec![
+            "The primary's port passes — x86's stv, x86_cse, \
+             vzeroupper and companions — are woven into the pass \
+             manager at build time, and their gates, which read the \
+             primary's own options, ran for whatever target was \
+             active: m68k at -O2 walked straight into x86_cse. The \
+             pass-instances generator now emits a marker for every \
+             instance a target passes.def inserted, the pass \
+             manager flags those instances, and execute_one_pass \
+             skips them — without evaluating their gates — when the \
+             active backend is not the primary. A secondary's own \
+             port passes are not woven at all in a multi-target \
+             build; running them is a known limitation recorded for \
+             the optimization work."
                 .to_string(),
         ],
         transforms: vec![transform],
