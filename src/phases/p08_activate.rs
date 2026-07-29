@@ -12287,6 +12287,8 @@ extern const struct mt_mode_switching_ops *mt_active_mode_switching_ops;
 #else
   static const int num_modes[] = NUM_MODES_FOR_MODE_SWITCHING;
 #define N_ENTITIES ARRAY_SIZE (num_modes)
+  int entity_map[N_ENTITIES] = {};
+  struct bb_info *bb_info[N_ENTITIES] = {};
 #endif
 "##.to_string(),
         ),
