@@ -73,6 +73,7 @@ impl Phase for Activation {
             reload_class_macros_commit(),
             add_clobbers_routing_commit(),
             target_pass_gating_commit(),
+            latency_pointer_shape_commit(),
         ])
     }
 }
@@ -14783,6 +14784,98 @@ public:
              port passes are not woven at all in a multi-target \
              build; running them is a known limitation recorded for \
              the optimization work."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 53: a tune-less port's insn_default_latency is a plain
+/// generated function, and the descriptor stored a null where the
+/// scheduler expected the tune-selected pointer shape: aarch64
+/// crashed computing its first -O2 insn cost. A static pointer gives
+/// the plain function the selected shape.
+fn latency_pointer_shape_commit() -> CommitPlan {
+    let descriptor_pointer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c53-descriptor-pointer",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* Without a tune attribute the generated insn_default_latency is
+   a plain function; a static pointer gives it the shape of the
+   tune-selected variant, so the scheduler's routed call has one
+   form.  */
+#if defined (INSN_SCHEDULING) && !defined (HAVE_INIT_SCHED_ATTRS)
+static int (*backend_insn_default_latency) (rtx_insn *)
+  = insn_default_latency;
+#endif
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c53-descriptor-initializer",
+            r##"# else
+    /* Without a tune attribute, init_sched_attrs is a stub macro and
+       insn_default_latency a plain function; the activation phase
+       supplies the wrapper.  */
+    NULL,
+    NULL,
+# endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"# else
+    /* Without a tune attribute, init_sched_attrs is a stub macro and
+       insn_default_latency a plain function; the static pointer
+       above gives it the tune-selected shape.  */
+    NULL,
+    &backend_insn_default_latency,
+# endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![descriptor_pointer, descriptor_initializer],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_insn_default_latency"),
+                "New variable; give a tune-less port's plain \
+                 insn_default_latency the tune-selected pointer \
+                 shape.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/53-latency-shape".into(),
+        title: "Capture a tune-less port's insn_default_latency"
+            .into(),
+        body: vec![
+            "genattr gives insn_default_latency two shapes: with a \
+             tune attribute it is a function pointer variable that \
+             init_sched_attrs selects, and the descriptor captures \
+             the variable's address; without one it is a plain \
+             generated function, and the descriptor stored a null \
+             the scheduler dereferenced computing its first \
+             instruction cost at -O2. A static pointer initialized \
+             to the plain function gives both shapes the same form \
+             at the capture, and the null case is gone."
                 .to_string(),
         ],
         transforms: vec![transform],
