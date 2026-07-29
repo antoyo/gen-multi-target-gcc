@@ -74,6 +74,8 @@ impl Phase for Activation {
             add_clobbers_routing_commit(),
             target_pass_gating_commit(),
             latency_pointer_shape_commit(),
+            max_supported_alignment_commit(),
+            constant_address_capture_commit(),
         ])
     }
 }
@@ -14876,6 +14878,359 @@ static int (*backend_insn_default_latency) (rtx_insn *)
              instruction cost at -O2. A static pointer initialized \
              to the plain function gives both shapes the same form \
              at the capture, and the null case is gone."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 54: MAX_SUPPORTED_STACK_ALIGNMENT is chosen by an #ifdef
+/// on whether the port defines MAX_STACK_ALIGNMENT, so host code
+/// compiled the primary's branch and clamped a secondary's argument
+/// boundary with the wrong limit: m68k parameters lost half their
+/// alignment and every -O2 frame layout shifted. Capture the chosen
+/// value per target.
+fn max_supported_alignment_commit() -> CommitPlan {
+    let scalar_member = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c54-scalar-member",
+            r##"  int (*x_reg_words_big_endian) (void);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  int (*x_reg_words_big_endian) (void);
+  unsigned int (*x_max_supported_stack_alignment) (void);
+};
+"##.to_string(),
+        ),
+    };
+
+    let scalar_thunk = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c54-scalar-thunk",
+            r##"static const struct mt_target_scalars target_scalars =
+"##,
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* Whether the port defines MAX_STACK_ALIGNMENT selects between
+   two defaults.h definitions; the capture evaluates the choice in
+   the target's own context.  */
+static unsigned int
+scalar_max_supported_stack_alignment (void)
+{
+  return MAX_SUPPORTED_STACK_ALIGNMENT;
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let scalar_table = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c54-scalar-table",
+            r##"  scalar_reg_words_big_endian,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  scalar_reg_words_big_endian,
+  scalar_max_supported_stack_alignment,
+};
+"##.to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c54-defaults-flip",
+            r##"#ifdef MAX_STACK_ALIGNMENT
+#define MAX_SUPPORTED_STACK_ALIGNMENT MAX_STACK_ALIGNMENT
+#else
+#define MAX_STACK_ALIGNMENT STACK_BOUNDARY
+#define MAX_SUPPORTED_STACK_ALIGNMENT PREFERRED_STACK_BOUNDARY
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifdef MAX_STACK_ALIGNMENT
+#define MAX_SUPPORTED_STACK_ALIGNMENT MAX_STACK_ALIGNMENT
+#else
+#define MAX_STACK_ALIGNMENT STACK_BOUNDARY
+#define MAX_SUPPORTED_STACK_ALIGNMENT PREFERRED_STACK_BOUNDARY
+#endif
+
+/* The definition above chose a branch by whether the primary
+   defines MAX_STACK_ALIGNMENT; the active target's capture made
+   its own choice.  This flip must follow the definition, which
+   would otherwise redefine over it.  */
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+#undef MAX_SUPPORTED_STACK_ALIGNMENT
+#define MAX_SUPPORTED_STACK_ALIGNMENT \
+  (mt_active_target_scalars->x_max_supported_stack_alignment ())
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalar_member,
+            scalar_thunk,
+            scalar_table,
+            defaults_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New member x_max_supported_stack_alignment.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_max_supported_stack_alignment"),
+                "New function; capture \
+                 MAX_SUPPORTED_STACK_ALIGNMENT.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route it through the active capture in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/54-max-supported-alignment".into(),
+        title: "Read MAX_SUPPORTED_STACK_ALIGNMENT from the active \
+                backend"
+            .into(),
+        body: vec![
+            "Whether a port defines MAX_STACK_ALIGNMENT selects \
+             between two definitions of \
+             MAX_SUPPORTED_STACK_ALIGNMENT, and host code compiled \
+             the branch the primary's headers choose: with a \
+             stack-realigning primary the macro became the flipped \
+             MAX_STACK_ALIGNMENT, whose fallback for a port without \
+             one is STACK_BOUNDARY, and locate_and_pad_parm clamped \
+             m68k's 32-bit argument boundary to its 16-bit stack \
+             boundary — halving every parameter's recorded \
+             alignment and shifting each -O2 frame layout. The \
+             capture evaluates the #ifdef choice in the target's \
+             own context, where a port without MAX_STACK_ALIGNMENT \
+             answers its preferred stack boundary, as a \
+             single-target compiler does."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 55: CONSTANT_ADDRESS_P decides whether a call may use the
+/// symbol directly, and host code asked the primary: m68k's -O2
+/// calls lost their address-register form. One captured callable.
+fn constant_address_capture_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c55-descriptor-field",
+            r##"  int (*x_secondary_reload_class) (int, int, machine_mode, rtx);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  int (*x_secondary_reload_class) (int, int, machine_mode, rtx);
+
+  /* CONSTANT_ADDRESS_P.  */
+  bool (*x_constant_address_p) (rtx);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c55-descriptor-thunk",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* CONSTANT_ADDRESS_P, the target's judgement of a constant as a
+   directly usable address.  */
+
+static bool
+backend_constant_address_p (rtx x)
+{
+  return CONSTANT_ADDRESS_P (x);
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c55-descriptor-initializer",
+            r##"#if defined SECONDARY_RELOAD_CLASS \
+  || defined SECONDARY_INPUT_RELOAD_CLASS \
+  || defined SECONDARY_OUTPUT_RELOAD_CLASS
+  backend_secondary_reload_class,
+#else
+  NULL,
+#endif
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if defined SECONDARY_RELOAD_CLASS \
+  || defined SECONDARY_INPUT_RELOAD_CLASS \
+  || defined SECONDARY_OUTPUT_RELOAD_CLASS
+  backend_secondary_reload_class,
+#else
+  NULL,
+#endif
+
+  backend_constant_address_p,
+};
+"##.to_string(),
+        ),
+    };
+
+    let registry_boot = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c55-registry-boot",
+            r##"bool (*mt_active_epilogue_uses) (int);
+static const int mt_epilogue_uses_boot
+  = (mt_active_epilogue_uses
+     = default_target_backend.x_epilogue_uses, 0);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"bool (*mt_active_epilogue_uses) (int);
+static const int mt_epilogue_uses_boot
+  = (mt_active_epilogue_uses
+     = default_target_backend.x_epilogue_uses, 0);
+
+bool (*mt_active_constant_address_p) (rtx);
+static const int mt_constant_address_boot
+  = (mt_active_constant_address_p
+     = default_target_backend.x_constant_address_p, 0);
+"##.to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c55-registry-install",
+            "  mt_active_epilogue_uses = \
+             backend->x_epilogue_uses;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_epilogue_uses = \
+                 backend->x_epilogue_uses;\n",
+                "  mt_active_constant_address_p = \
+                 backend->x_constant_address_p;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c55-defaults-flip",
+            r##"extern bool (*mt_active_epilogue_uses) (int);
+#undef EPILOGUE_USES
+#define EPILOGUE_USES(REGNO) \
+  (mt_active_epilogue_uses ((int) (REGNO)))
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"extern bool (*mt_active_epilogue_uses) (int);
+#undef EPILOGUE_USES
+#define EPILOGUE_USES(REGNO) \
+  (mt_active_epilogue_uses ((int) (REGNO)))
+extern bool (*mt_active_constant_address_p) (rtx);
+#undef CONSTANT_ADDRESS_P
+#define CONSTANT_ADDRESS_P(X) \
+  (mt_active_constant_address_p (X))
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
+            registry_boot,
+            registry_install,
+            defaults_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_constant_address_p.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_constant_address_p"),
+                "New function; capture CONSTANT_ADDRESS_P.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_constant_address_p"),
+                "New pointer; boot it to the primary's capture and \
+                 install the active backend's.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route CONSTANT_ADDRESS_P through the active \
+                 capture in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/55-constant-address".into(),
+        title: "Route CONSTANT_ADDRESS_P through the active backend"
+            .into(),
+        body: vec![
+            "CONSTANT_ADDRESS_P is the target's judgement of \
+             whether a constant can stand as an address — \
+             prepare_call_address uses it to decide between calling \
+             a symbol directly and loading it into a register — and \
+             host code asked the primary: m68k, whose macro defers \
+             to its own legitimate-constant test, lost the \
+             address-register form of its -O2 calls. One captured \
+             callable, routed through a registry-installed pointer; \
+             a port without the macro captures the defaults.h \
+             fallback."
                 .to_string(),
         ],
         transforms: vec![transform],
