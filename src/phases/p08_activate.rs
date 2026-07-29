@@ -81,6 +81,7 @@ impl Phase for Activation {
             sign_compare_masks_two_commit(),
             sign_compare_sites_commit(),
             ctor_section_defaults_commit(),
+            iterator_comdat_commit(),
         ])
     }
 }
@@ -16055,6 +16056,79 @@ default_ctor_section_asm_out_constructor (rtx symbol,
              unnamed sections they use stay null when the primary \
              defines no directive, on paths only a port that uses \
              them would take."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 61: hard_reg_set_iter_set bakes the surrounding surface's
+/// FIRST_PSEUDO_REGISTER into its body, and an unoptimized build
+/// emits every surface's copy out of line as one mergeable symbol:
+/// the linker folded the whole compiler onto m68k's 25-register
+/// bound and the stage1 register-class setup died. Native surfaces
+/// keep a private copy.
+fn iterator_comdat_commit() -> CommitPlan {
+    let iter_linkage = Edit::Anchored {
+        file: "gcc/hard-reg-set.h".into(),
+        anchor: Anchor::once(
+            "p08c61-iter-linkage",
+            r##"inline bool
+hard_reg_set_iter_set (hard_reg_set_iterator *iter, unsigned *regno)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"/* In a multi-target compiler this body bakes in the surrounding
+   surface's FIRST_PSEUDO_REGISTER, and an unoptimized build emits
+   it out of line as a mergeable symbol: each native surface keeps a
+   private copy, or the linker folds every context onto one
+   arbitrary choice.  */
+#if ENABLE_MULTI_TARGET \
+    && (defined (IN_TARGET_CODE) || defined (MT_NATIVE_TARGET_SURFACE) \
+	|| defined (MT_NATIVE_REGISTER_CONSTANTS))
+static inline bool
+#else
+inline bool
+#endif
+hard_reg_set_iter_set (hard_reg_set_iterator *iter, unsigned *regno)
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![iter_linkage],
+        log: vec![
+            LogEntry::new(
+                "gcc/hard-reg-set.h",
+                Some("hard_reg_set_iter_set"),
+                "Give each native surface a private copy in a \
+                 multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/61-iterator-comdat".into(),
+        title: "Keep the register-set iterator private to each \
+                surface"
+            .into(),
+        body: vec![
+            "hard_reg_set_iter_set ends its walk at \
+             FIRST_PSEUDO_REGISTER, so its body differs by \
+             compilation surface: routed through the active backend \
+             in host code, a native constant inside a target's own \
+             objects. An optimized build inlines every copy and the \
+             difference stays local, but an unoptimized stage emits \
+             each copy out of line under one mergeable symbol and \
+             the linker keeps whichever it meets first: the stage1 \
+             compiler of a bootstrap walked every register set with \
+             m68k's twenty-five-register bound, and the first \
+             register-class setup failed its consistency check. A \
+             native surface's copy is now static, so only the \
+             routed host copy is ever shared."
                 .to_string(),
         ],
         transforms: vec![transform],
