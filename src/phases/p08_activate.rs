@@ -76,6 +76,7 @@ impl Phase for Activation {
             latency_pointer_shape_commit(),
             max_supported_alignment_commit(),
             constant_address_capture_commit(),
+            function_cse_scalar_commit(),
         ])
     }
 }
@@ -15231,6 +15232,133 @@ extern bool (*mt_active_constant_address_p) (rtx);
              callable, routed through a registry-installed pointer; \
              a port without the macro captures the defaults.h \
              fallback."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 56: NO_FUNCTION_CSE is the primary's answer in host code,
+/// so a call's address was never hoisted into a register for a
+/// target that wants it: the last m68k -O2 body difference.
+fn function_cse_scalar_commit() -> CommitPlan {
+    let scalar_member = Edit::Anchored {
+        file: "gcc/register-tables.h".into(),
+        anchor: Anchor::once(
+            "p08c56-scalar-member",
+            r##"  unsigned int (*x_max_supported_stack_alignment) (void);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  unsigned int (*x_max_supported_stack_alignment) (void);
+  int (*x_no_function_cse) (void);
+};
+"##.to_string(),
+        ),
+    };
+
+    let scalar_thunk = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c56-scalar-thunk",
+            r##"static const struct mt_target_scalars target_scalars =
+"##,
+        ),
+        operation: Operation::InsertBefore(
+            r##"static int
+scalar_no_function_cse (void)
+{
+  return NO_FUNCTION_CSE != 0;
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let scalar_table = Edit::Anchored {
+        file: "gcc/target-register-tables.cc".into(),
+        anchor: Anchor::once(
+            "p08c56-scalar-table",
+            r##"  scalar_max_supported_stack_alignment,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  scalar_max_supported_stack_alignment,
+  scalar_no_function_cse,
+};
+"##.to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c56-defaults-flip",
+            r##"extern bool (*mt_active_constant_address_p) (rtx);
+#undef CONSTANT_ADDRESS_P
+#define CONSTANT_ADDRESS_P(X) \
+  (mt_active_constant_address_p (X))
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"extern bool (*mt_active_constant_address_p) (rtx);
+#undef CONSTANT_ADDRESS_P
+#define CONSTANT_ADDRESS_P(X) \
+  (mt_active_constant_address_p (X))
+#undef NO_FUNCTION_CSE
+#define NO_FUNCTION_CSE \
+  (mt_active_target_scalars->x_no_function_cse () != 0)
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            scalar_member,
+            scalar_thunk,
+            scalar_table,
+            defaults_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/register-tables.h",
+                Some("mt_target_scalars"),
+                "New member x_no_function_cse.",
+            ),
+            LogEntry::new(
+                "gcc/target-register-tables.cc",
+                Some("scalar_no_function_cse"),
+                "New function; capture NO_FUNCTION_CSE.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route it through the active capture in \
+                 multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/56-function-cse".into(),
+        title: "Read NO_FUNCTION_CSE from the active backend".into(),
+        body: vec![
+            "Whether a call's address is worth hoisting into a \
+             register is the target's judgement — \
+             prepare_call_address forces the address into a pseudo \
+             when the port allows function CSE and optimization is \
+             on — and host code answered with the primary's \
+             NO_FUNCTION_CSE: for x86 a direct call is always \
+             preferred, so m68k, whose calls through an address \
+             register can be cheaper, never got the hoisted form \
+             and its optimized recursion diverged from a \
+             single-target compiler. One more scalar in the \
+             register-table capture."
                 .to_string(),
         ],
         transforms: vec![transform],
