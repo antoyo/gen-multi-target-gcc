@@ -77,6 +77,7 @@ impl Phase for Activation {
             max_supported_alignment_commit(),
             constant_address_capture_commit(),
             function_cse_scalar_commit(),
+            sign_compare_masks_commit(),
         ])
     }
 }
@@ -15361,6 +15362,276 @@ scalar_no_function_cse (void)
              and its optimized recursion diverged from a \
              single-target compiler. One more scalar in the \
              register-table capture."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 57: the flipped integer scalars are runtime calls, so the
+/// front end can no longer see them as non-negative constants and
+/// -Wsign-compare fires at hundreds of unchanged comparison sites.
+/// A mask restores the visible value range.
+fn sign_compare_masks_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-first-pseudo-register",
+                r##"#define FIRST_PSEUDO_REGISTER mt_first_pseudo_register
+"##,
+            ),
+            operation: Operation::Replace(r##"#define FIRST_PSEUDO_REGISTER ((int) (mt_first_pseudo_register & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-n-reg-classes",
+                r##"#define N_REG_CLASSES mt_n_reg_classes
+"##,
+            ),
+            operation: Operation::Replace(r##"#define N_REG_CLASSES ((int) (mt_n_reg_classes & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-char-type-size",
+                r##"#define CHAR_TYPE_SIZE (mt_active_target_scalars->x_char_type_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define CHAR_TYPE_SIZE \
+  ((int) (mt_active_target_scalars->x_char_type_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-short-type-size",
+                r##"#define SHORT_TYPE_SIZE (mt_active_target_scalars->x_short_type_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define SHORT_TYPE_SIZE \
+  ((int) (mt_active_target_scalars->x_short_type_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-int-type-size",
+                r##"#define INT_TYPE_SIZE (mt_active_target_scalars->x_int_type_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define INT_TYPE_SIZE \
+  ((int) (mt_active_target_scalars->x_int_type_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-long-type-size",
+                r##"#define LONG_TYPE_SIZE (mt_active_target_scalars->x_long_type_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define LONG_TYPE_SIZE \
+  ((int) (mt_active_target_scalars->x_long_type_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-long-long-type-size",
+                r##"#define LONG_LONG_TYPE_SIZE (mt_active_target_scalars->x_long_long_type_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define LONG_LONG_TYPE_SIZE \
+  ((int) (mt_active_target_scalars->x_long_long_type_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-units-per-word",
+                r##"#define UNITS_PER_WORD (mt_active_target_scalars->x_units_per_word ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define UNITS_PER_WORD \
+  ((int) (mt_active_target_scalars->x_units_per_word () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-bits-per-word",
+                r##"#define BITS_PER_WORD (mt_active_target_scalars->x_bits_per_word ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define BITS_PER_WORD \
+  ((int) (mt_active_target_scalars->x_bits_per_word () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-pointer-size",
+                r##"#define POINTER_SIZE (mt_active_target_scalars->x_pointer_size ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define POINTER_SIZE \
+  ((int) (mt_active_target_scalars->x_pointer_size () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-stack-boundary",
+                r##"#define STACK_BOUNDARY (mt_active_target_scalars->x_stack_boundary ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define STACK_BOUNDARY \
+  ((int) (mt_active_target_scalars->x_stack_boundary () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-preferred-stack-boundary",
+                r##"#define PREFERRED_STACK_BOUNDARY \
+  (mt_active_target_scalars->x_preferred_stack_boundary ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define PREFERRED_STACK_BOUNDARY \
+  ((int) (mt_active_target_scalars->x_preferred_stack_boundary () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-biggest-alignment",
+                r##"#define BIGGEST_ALIGNMENT (mt_active_target_scalars->x_biggest_alignment ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define BIGGEST_ALIGNMENT \
+  ((int) (mt_active_target_scalars->x_biggest_alignment () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-max-stack-alignment",
+                r##"#define MAX_STACK_ALIGNMENT \
+  (mt_active_target_scalars->x_max_stack_alignment ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define MAX_STACK_ALIGNMENT \
+  ((int) (mt_active_target_scalars->x_max_stack_alignment () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-move-max",
+                r##"#define MOVE_MAX (mt_active_target_scalars->x_move_max ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define MOVE_MAX ((int) (mt_active_target_scalars->x_move_max () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-move-max-pieces",
+                r##"#define MOVE_MAX_PIECES \
+  (mt_active_target_scalars->x_move_max_pieces ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define MOVE_MAX_PIECES \
+  ((int) (mt_active_target_scalars->x_move_max_pieces () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-store-max-pieces",
+                r##"#define STORE_MAX_PIECES \
+  (mt_active_target_scalars->x_store_max_pieces ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define STORE_MAX_PIECES \
+  ((int) (mt_active_target_scalars->x_store_max_pieces () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-compare-max-pieces",
+                r##"#define COMPARE_MAX_PIECES \
+  (mt_active_target_scalars->x_compare_max_pieces ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define COMPARE_MAX_PIECES \
+  ((int) (mt_active_target_scalars->x_compare_max_pieces () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-function-boundary",
+                r##"#define FUNCTION_BOUNDARY \
+  (mt_active_target_scalars->x_function_boundary ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define FUNCTION_BOUNDARY \
+  ((int) (mt_active_target_scalars->x_function_boundary () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c57-dwarf-frame-registers",
+                r##"#define DWARF_FRAME_REGISTERS \
+  (mt_active_dwarf_ops->x_dwarf_frame_registers ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define DWARF_FRAME_REGISTERS \
+  ((int) (mt_active_dwarf_ops->x_dwarf_frame_registers () & 0xffff))
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Mask the flipped integer scalars so the comparison \
+                 warnings see a non-negative range.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/57-sign-compare-masks".into(),
+        title: "Keep the flipped scalars visibly non-negative for \
+                -Wsign-compare"
+            .into(),
+        body: vec![
+            "A port's integer parameters are non-negative constants \
+             and the front end suppresses -Wsign-compare for them; \
+             flipped to runtime calls they lost that visible range, \
+             and hundreds of unchanged comparisons across the \
+             compiler started warning ahead of the -Werror \
+             bootstrap. Masking each flipped value to its \
+             plainly-sufficient sixteen bits restores a provably \
+             non-negative operand in either comparison direction, \
+             at no semantic cost: every masked parameter is a \
+             register count, a type size or an alignment, orders \
+             of magnitude below the mask."
                 .to_string(),
         ],
         transforms: vec![transform],
