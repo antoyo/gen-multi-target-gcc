@@ -78,6 +78,7 @@ impl Phase for Activation {
             constant_address_capture_commit(),
             function_cse_scalar_commit(),
             sign_compare_masks_commit(),
+            sign_compare_masks_two_commit(),
         ])
     }
 }
@@ -15632,6 +15633,103 @@ fn sign_compare_masks_commit() -> CommitPlan {
              at no semantic cost: every masked parameter is a \
              register count, a type size or an alignment, orders \
              of magnitude below the mask."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 58: second -Wsign-compare pass — the pointer register
+/// number scalars and the derived rtl.h predicates over them.
+fn sign_compare_masks_two_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c58-stack-pointer-regnum",
+                r##"#define STACK_POINTER_REGNUM \
+  (mt_active_target_scalars->x_stack_pointer_regnum ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define STACK_POINTER_REGNUM \
+  ((int) (mt_active_target_scalars->x_stack_pointer_regnum () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c58-frame-pointer-regnum",
+                r##"#define FRAME_POINTER_REGNUM \
+  (mt_active_target_scalars->x_frame_pointer_regnum ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define FRAME_POINTER_REGNUM \
+  ((int) (mt_active_target_scalars->x_frame_pointer_regnum () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c58-hard-frame-pointer-regnum",
+                r##"#define HARD_FRAME_POINTER_REGNUM \
+  (mt_active_target_scalars->x_hard_frame_pointer_regnum ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define HARD_FRAME_POINTER_REGNUM \
+  ((int) (mt_active_target_scalars->x_hard_frame_pointer_regnum () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c58-arg-pointer-regnum",
+                r##"#define ARG_POINTER_REGNUM \
+  (mt_active_target_scalars->x_arg_pointer_regnum ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define ARG_POINTER_REGNUM \
+  ((int) (mt_active_target_scalars->x_arg_pointer_regnum () & 0xffff))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c58-dwarf-frame-return-column",
+                r##"#define DWARF_FRAME_RETURN_COLUMN \
+  (mt_active_dwarf_ops->x_dwarf_frame_return_column ())
+"##,
+            ),
+            operation: Operation::Replace(r##"#define DWARF_FRAME_RETURN_COLUMN \
+  ((int) (mt_active_dwarf_ops->x_dwarf_frame_return_column () & 0xffff))
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Mask the flipped register number scalars likewise.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/58-sign-compare-regnums".into(),
+        title: "Mask the flipped register numbers for -Wsign-compare"
+            .into(),
+        body: vec![
+            "The second pass of the warning sweep: the pointer \
+             register number scalars, and through them the rtl.h \
+             predicates they compose, are compared against unsigned \
+             register numbers throughout the compiler. The same \
+             sixteen-bit mask restores the visibly non-negative \
+             operand."
                 .to_string(),
         ],
         transforms: vec![transform],
