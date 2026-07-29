@@ -15771,6 +15771,9 @@ fn sign_compare_sites_commit() -> CommitPlan {
 #define VIRTUAL_CFA_REGNUM ((int) (((FIRST_VIRTUAL_REGISTER) + 4) & 0xffff))
 #undef LAST_VIRTUAL_REGISTER
 #define LAST_VIRTUAL_REGISTER ((int) (((FIRST_VIRTUAL_REGISTER) + 5) & 0xffff))
+#undef VIRTUAL_PREFERRED_STACK_BOUNDARY_REGNUM
+#define VIRTUAL_PREFERRED_STACK_BOUNDARY_REGNUM \
+  ((int) (((FIRST_VIRTUAL_REGISTER) + 5) & 0xffff))
 #endif
 "##.to_string()),
         },
