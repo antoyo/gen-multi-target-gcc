@@ -14628,7 +14628,7 @@ public:
         file: "gcc/passes.cc".into(),
         anchor: Anchor::once(
             "p08c52-build-context",
-            r##"	  i++;					\
+            r##"	  i++;						\
 	}						\
     } while (0)
 
@@ -14636,7 +14636,7 @@ public:
 "##,
         ),
         operation: Operation::Replace(
-            r##"	  i++;					\
+            r##"	  i++;						\
 	}						\
     } while (0)
 
@@ -14649,6 +14649,27 @@ public:
 
 #include "pass-instances.def"
 "##.to_string(),
+        ),
+    };
+
+    let manager_context = Edit::Anchored {
+        file: "gcc/pass_manager.h".into(),
+        anchor: Anchor::once(
+            "p08c52-manager-context",
+            concat!(
+                "#define NEXT_PASS_WITH_ARGS(PASS, NUM, ...) \
+                 NEXT_PASS (PASS, NUM)\n",
+                "#define TERMINATE_PASS_LIST(PASS)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#define NEXT_PASS_WITH_ARGS(PASS, NUM, ...) \
+                 NEXT_PASS (PASS, NUM)\n",
+                "#define TERMINATE_PASS_LIST(PASS)\n",
+                "#define TARGET_INSERTED_PASS(PASS, NUM)\n",
+            )
+            .to_string(),
         ),
     };
 
@@ -14701,6 +14722,7 @@ public:
             pass_field,
             zero_context,
             build_context,
+            manager_context,
             passes_include,
             gate_check,
         ],
@@ -14722,6 +14744,11 @@ public:
                 Some("opt_pass"),
                 "New member mt_target_inserted in a multi-target \
                  build.",
+            ),
+            LogEntry::new(
+                "gcc/pass_manager.h",
+                Some("pass_manager"),
+                "Ignore the markers in the member declarations.",
             ),
             LogEntry::new(
                 "gcc/passes.cc",
