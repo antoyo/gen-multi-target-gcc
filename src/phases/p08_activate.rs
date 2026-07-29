@@ -82,6 +82,7 @@ impl Phase for Activation {
             sign_compare_sites_commit(),
             ctor_section_defaults_commit(),
             iterator_comdat_commit(),
+            cumulative_magic_commit(),
         ])
     }
 }
@@ -16129,6 +16130,76 @@ hard_reg_set_iter_set (hard_reg_set_iterator *iter, unsigned *regno)
              register-class setup failed its consistency check. A \
              native surface's copy is now static, so only the \
              routed host copy is ever shared."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 62: the argument-cursor handle's checking magic is the
+/// address of targetm.calls, which is a renamed per-target table
+/// inside a secondary's own objects: the same unoptimized-build
+/// symbol folding as the register-set iterator handed the whole
+/// compiler one surface's magic. Use one shared anchor instead.
+fn cumulative_magic_commit() -> CommitPlan {
+    let magic = Edit::Anchored {
+        file: "gcc/target.h".into(),
+        anchor: Anchor::once(
+            "p08c62-magic",
+            r##"#ifndef CUMULATIVE_ARGS_MAGIC
+#define CUMULATIVE_ARGS_MAGIC ((void *) &targetm.calls)
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifndef CUMULATIVE_ARGS_MAGIC
+#if ENABLE_MULTI_TARGET
+/* Every compilation surface must agree on the handle's magic, and
+   targetm is a renamed per-target table inside a secondary's own
+   objects; anchor the magic to the one registry every surface
+   shares.  */
+extern const struct target_backend *const target_backend_registry[];
+#define CUMULATIVE_ARGS_MAGIC ((void *) &target_backend_registry)
+#else
+#define CUMULATIVE_ARGS_MAGIC ((void *) &targetm.calls)
+#endif
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![magic],
+        log: vec![
+            LogEntry::new(
+                "gcc/target.h",
+                None,
+                "Anchor CUMULATIVE_ARGS_MAGIC to the backend \
+                 registry in a multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/62-cursor-magic".into(),
+        title: "Share one argument-cursor magic across every surface"
+            .into(),
+        body: vec![
+            "The checking magic of cumulative_args_t is the address \
+             of targetm.calls, and targetm names a renamed \
+             per-target table inside a secondary's own objects, so \
+             the handle helpers' bodies differ by compilation \
+             surface. An unoptimized build emits them out of line \
+             under one mergeable symbol each — the same folding \
+             that broke the register-set iterator — and whichever \
+             copy the linker keeps rejects every other surface's \
+             handles. The magic is anchored to the backend \
+             registry, the one object every surface shares, keeping \
+             the stale-handle check while making the helpers \
+             identical everywhere."
                 .to_string(),
         ],
         transforms: vec![transform],
