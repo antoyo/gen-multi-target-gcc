@@ -15881,6 +15881,35 @@ fn sign_compare_sites_commit() -> CommitPlan {
         },
     ];
 
+    let selftest_dest = Edit::Anchored {
+        file: "gcc/read-rtl-function.cc".into(),
+        anchor: Anchor::once(
+            "p08c59-selftest-dest",
+            r##"  ASSERT_EQ ((LAST_VIRTUAL_REGISTER + 1) + 2, REGNO (insn_1_dest));
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  ASSERT_EQ ((unsigned) ((LAST_VIRTUAL_REGISTER + 1) + 2),
+	     REGNO (insn_1_dest));
+"##.to_string(),
+        ),
+    };
+    let selftest_src = Edit::Anchored {
+        file: "gcc/read-rtl-function.cc".into(),
+        anchor: Anchor::once(
+            "p08c59-selftest-src",
+            r##"  ASSERT_EQ (LAST_VIRTUAL_REGISTER + 1, REGNO (reg));
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  ASSERT_EQ ((unsigned) (LAST_VIRTUAL_REGISTER + 1), REGNO (reg));
+"##.to_string(),
+        ),
+    };
+    let mut edits = edits;
+    edits.push(selftest_dest);
+    edits.push(selftest_src);
+
     let transform = Transform {
         edits,
         log: vec![
@@ -15889,6 +15918,11 @@ fn sign_compare_sites_commit() -> CommitPlan {
                 None,
                 "Mask the derived virtual register numbers in a \
                  multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/read-rtl-function.cc",
+                Some("test_loading_dump_fragment_1"),
+                "Compare the expected register numbers unsigned.",
             ),
             LogEntry::new(
                 "gcc/defaults.h",
