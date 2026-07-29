@@ -79,6 +79,7 @@ impl Phase for Activation {
             function_cse_scalar_commit(),
             sign_compare_masks_commit(),
             sign_compare_masks_two_commit(),
+            sign_compare_sites_commit(),
         ])
     }
 }
@@ -15730,6 +15731,205 @@ fn sign_compare_masks_two_commit() -> CommitPlan {
              register numbers throughout the compiler. The same \
              sixteen-bit mask restores the visibly non-negative \
              operand."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+
+/// Commit 59: third -Wsign-compare pass — derived macros whose
+/// arithmetic hides the masked operands' range, and the handful of
+/// comparison sites that subtract from a flipped scalar.
+fn sign_compare_sites_commit() -> CommitPlan {
+    let edits = vec![
+        Edit::Anchored {
+            file: "gcc/rtl.h".into(),
+            anchor: Anchor::once(
+                "p08c59-rtlh-virtual-remask",
+                r##"#define LAST_VIRTUAL_REGISTER		((FIRST_VIRTUAL_REGISTER) + 5)
+"##,
+            ),
+            operation: Operation::Replace(r##"#define LAST_VIRTUAL_REGISTER		((FIRST_VIRTUAL_REGISTER) + 5)
+
+#if ENABLE_MULTI_TARGET
+/* The virtual register numbers build on the flipped register count
+   by addition, which hides its non-negative range from
+   -Wsign-compare; mask each derived number as the scalars are.  */
+#undef VIRTUAL_STACK_VARS_REGNUM
+#define VIRTUAL_STACK_VARS_REGNUM \
+  ((int) (((FIRST_VIRTUAL_REGISTER) + 1) & 0xffff))
+#undef VIRTUAL_STACK_DYNAMIC_REGNUM
+#define VIRTUAL_STACK_DYNAMIC_REGNUM \
+  ((int) (((FIRST_VIRTUAL_REGISTER) + 2) & 0xffff))
+#undef VIRTUAL_OUTGOING_ARGS_REGNUM
+#define VIRTUAL_OUTGOING_ARGS_REGNUM \
+  ((int) (((FIRST_VIRTUAL_REGISTER) + 3) & 0xffff))
+#undef VIRTUAL_CFA_REGNUM
+#define VIRTUAL_CFA_REGNUM ((int) (((FIRST_VIRTUAL_REGISTER) + 4) & 0xffff))
+#undef LAST_VIRTUAL_REGISTER
+#define LAST_VIRTUAL_REGISTER ((int) (((FIRST_VIRTUAL_REGISTER) + 5) & 0xffff))
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c59-dwarf2-addr-size",
+                r##"#ifndef DWARF2_ADDR_SIZE
+#define DWARF2_ADDR_SIZE ((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)
+#endif
+"##,
+            ),
+            operation: Operation::Replace(r##"#ifndef DWARF2_ADDR_SIZE
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+/* The division hides the flipped operand's range from
+   -Wsign-compare; mask the result as the scalars are.  */
+#define DWARF2_ADDR_SIZE \
+  ((int) ((((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)) & 0xffff))
+#else
+#define DWARF2_ADDR_SIZE ((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)
+#endif
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/defaults.h".into(),
+            anchor: Anchor::once(
+                "p08c59-pointer-size-units",
+                r##"#ifndef POINTER_SIZE_UNITS
+#define POINTER_SIZE_UNITS ((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)
+#endif
+"##,
+            ),
+            operation: Operation::Replace(r##"#ifndef POINTER_SIZE_UNITS
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+/* The division hides the flipped operand's range from
+   -Wsign-compare; mask the result as the scalars are.  */
+#define POINTER_SIZE_UNITS \
+  ((int) ((((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)) & 0xffff))
+#else
+#define POINTER_SIZE_UNITS ((POINTER_SIZE + BITS_PER_UNIT - 1) / BITS_PER_UNIT)
+#endif
+#endif
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/optabs.cc".into(),
+            anchor: Anchor::once(
+                "p08c59-optabs-superword",
+                r##"      else if (shift_mask == BITS_PER_WORD - 1)
+"##,
+            ),
+            operation: Operation::Replace(r##"      else if (shift_mask == (unsigned HOST_WIDE_INT) (BITS_PER_WORD - 1))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/optabs.cc".into(),
+            anchor: Anchor::once(
+                "p08c59-optabs-variable",
+                r##"  if (!CONSTANT_P (op1) && shift_mask == BITS_PER_WORD - 1)
+"##,
+            ),
+            operation: Operation::Replace(r##"  if (!CONSTANT_P (op1)
+      && shift_mask == (unsigned HOST_WIDE_INT) (BITS_PER_WORD - 1))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/optabs.cc".into(),
+            anchor: Anchor::once(
+                "p08c59-optabs-doubleword",
+                r##"	  || (shift_mask == BITS_PER_WORD - 1
+	      && double_shift_mask == BITS_PER_WORD * 2 - 1))
+"##,
+            ),
+            operation: Operation::Replace(r##"	  || (shift_mask == (unsigned HOST_WIDE_INT) (BITS_PER_WORD - 1)
+	      && (double_shift_mask
+		  == (unsigned HOST_WIDE_INT) (BITS_PER_WORD * 2 - 1))))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/c-family/c-warn.cc".into(),
+            anchor: Anchor::once(
+                "p08c59-cwarn-int",
+                r##"      if (rhs_uhwi < (INT_TYPE_SIZE - 1))
+"##,
+            ),
+            operation: Operation::Replace(r##"      if (rhs_uhwi < (unsigned HOST_WIDE_INT) (INT_TYPE_SIZE - 1))
+"##.to_string()),
+        },
+        Edit::Anchored {
+            file: "gcc/c-family/c-warn.cc".into(),
+            anchor: Anchor::once(
+                "p08c59-cwarn-longlong",
+                r##"      else if (rhs_uhwi < (LONG_LONG_TYPE_SIZE - 1))
+"##,
+            ),
+            operation: Operation::Replace(r##"      else if (rhs_uhwi < (unsigned HOST_WIDE_INT) (LONG_LONG_TYPE_SIZE - 1))
+"##.to_string()),
+        },
+    ];
+
+    let transform = Transform {
+        edits,
+        log: vec![
+            LogEntry::new(
+                "gcc/rtl.h",
+                None,
+                "Mask the derived virtual register numbers in a \
+                 multi-target build.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Mask DWARF2_ADDR_SIZE and POINTER_SIZE_UNITS \
+                 likewise.",
+            ),
+            LogEntry::new(
+                "gcc/optabs.cc",
+                Some("expand_subword_shift"),
+                "Compare the shift mask unsigned.",
+            ),
+            LogEntry::new(
+                "gcc/optabs.cc",
+                Some("expand_doubleword_shift"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/optabs.cc",
+                Some("expand_binop"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/c-family/c-warn.cc",
+                Some("check_for_xor_used_as_pow"),
+                "Compare the exponent bound unsigned.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/59-sign-compare-sites".into(),
+        title: "Finish the -Wsign-compare sweep of the flipped \
+                scalars"
+            .into(),
+        body: vec![
+            "The last pass: the virtual register numbers, \
+             DWARF2_ADDR_SIZE and POINTER_SIZE_UNITS derive from \
+             flipped scalars by arithmetic that hides the masked \
+             range, so they are re-masked where they are defined; \
+             and the few comparisons that subtract from a flipped \
+             scalar before comparing against an unsigned operand \
+             cast the bound instead, which is a no-op for a \
+             single-target compiler whose bound is a constant."
                 .to_string(),
         ],
         transforms: vec![transform],
