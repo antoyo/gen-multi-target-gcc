@@ -96,6 +96,13 @@ emit_core_tables (const std::string &target_name)
   emit_core_table ("CONST_MODE_BASE_ALIGN", "unsigned short",
 		   "mode_base_align", target, "0", base_align_row);
 
+  printf ("\nunsigned char mode_present[NUM_MACHINE_MODES] =\n{\n");
+  for (size_t i = 0; i < union_modes.size (); i++)
+    printf ("  %u,\t\t/* %s */\n",
+	    union_modes[i].per_target[target].present ? 1 : 0,
+	    union_modes[i].name.c_str ());
+  printf ("};\n");
+
   printf ("\nCONST_MODE_NARROWEST unsigned short"
 	  " class_narrowest_mode[MAX_MODE_CLASS] =\n{\n");
   for (int c = 0; c < MAX_MODE_CLASS; c++)

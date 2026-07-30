@@ -240,6 +240,12 @@ fbit_row (size_t i, size_t target)
 }
 
 static std::string
+present_row (size_t i, size_t target)
+{
+  return union_modes[i].per_target[target].present ? "1" : "0";
+}
+
+static std::string
 base_align_row (size_t i, size_t target)
 {
   char text[16];
@@ -297,6 +303,7 @@ emit_target_tables (const std::string &target_name)
   emit_target_table ("mode_ibit", target, NULL, ibit_row);
   emit_target_table ("mode_fbit", target, NULL, fbit_row);
   emit_target_table ("mode_base_align", target, "0", base_align_row);
+  emit_target_table ("mode_present", target, NULL, present_row);
 
   printf ("  /* class_narrowest_mode: this target's narrowest mode of\n"
 	  "     each class, not the union's.  */\n  {\n");

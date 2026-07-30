@@ -27,6 +27,7 @@ install_mode_tables (const struct mode_tables *tables)
   memcpy (mode_fbit, tables->mode_fbit, sizeof (mode_fbit));
   memcpy (mode_base_align, tables->mode_base_align,
 	  sizeof (mode_base_align));
+  memcpy (mode_present, tables->mode_present, sizeof (mode_present));
   memcpy (class_narrowest_mode, tables->class_narrowest_mode,
 	  sizeof (class_narrowest_mode));
   memcpy (real_format_for_mode, tables->real_format_for_mode,

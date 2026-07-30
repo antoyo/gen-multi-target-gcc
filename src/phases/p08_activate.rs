@@ -2808,17 +2808,22 @@ fn union_swap_commit() -> CommitPlan {
                 "/* Return true if the active target has MODE.  In a \
                  multi-target\n",
                 "   build the mode enumeration spans every enabled \
-                 target's modes,\n",
-                "   and every table answers zero for the rows the \
-                 active target\n",
-                "   lacks.  */\n",
+                 target's modes;\n",
+                "   the value tables keep every mode's intrinsic \
+                 properties, so a\n",
+                "   dedicated presence table answers.  */\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "extern unsigned char \
+                 mode_present[NUM_MACHINE_MODES];\n",
+                "#endif\n",
                 "\n",
                 "inline bool\n",
                 "mode_present_p (machine_mode mode ATTRIBUTE_UNUSED)\n",
                 "{\n",
                 "#if ENABLE_MULTI_TARGET\n",
                 "  return (mode == VOIDmode || mode == BLKmode\n",
-                "\t  || maybe_ne (GET_MODE_SIZE (mode), 0U));\n",
+                "\t  || mode_present[mode] != 0);\n",
                 "#else\n",
                 "  return true;\n",
                 "#endif\n",
@@ -2898,9 +2903,9 @@ fn union_swap_commit() -> CommitPlan {
     let replace_absent = concat!(
         "\t  if (!record.present)\n",
         "\t    {\n",
-        "\t      /* Absent reads zero from the active target's \
-         table; a\n",
-        "\t\t constant would lie for it.  */\n",
+        "\t      /* Not this target's own mode; leave the value to \
+         the\n",
+        "\t\t tables.  */\n",
         "\t      can_inline = false;\n",
         "\t      continue;\n",
         "\t    }\n",

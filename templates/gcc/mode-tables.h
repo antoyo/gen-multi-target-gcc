@@ -27,10 +27,13 @@ along with GCC; see the file COPYING3.  If not see
    ACTIVE target's values: activation copies them from the descriptor's
    instance of this structure, which genmodes-merge emits per target at
    the union mode numbering, and then runs the target's
-   init_adjust_machine_modes.  Modes a target does not define hold zero
-   (E_VOIDmode for the mode-valued entries).  The mode names and
-   classes are properties of the union itself and have no per-target
-   table.  */
+   init_adjust_machine_modes.  A mode the target does not define keeps
+   its intrinsic properties in the value tables — widest-mode idioms
+   such as MAX_MODE_INT index them directly — while the link entries
+   hold E_VOIDmode so iteration stays on the target's own modes;
+   mode_present records which modes the target defines.  The mode
+   names and classes are properties of the union itself and have no
+   per-target table.  */
 
 struct mode_tables
 {
@@ -48,6 +51,7 @@ struct mode_tables
   unsigned char mode_ibit[NUM_MACHINE_MODES];
   unsigned char mode_fbit[NUM_MACHINE_MODES];
   unsigned short mode_base_align[NUM_MACHINE_MODES];
+  unsigned char mode_present[NUM_MACHINE_MODES];
 
   /* The target's narrowest mode of each class, not the union's: the
      union MIN_MODE_* bounds may name modes this target lacks.  */
