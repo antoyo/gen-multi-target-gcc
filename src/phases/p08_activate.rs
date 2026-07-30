@@ -83,6 +83,7 @@ impl Phase for Activation {
             ctor_section_defaults_commit(),
             iterator_comdat_commit(),
             cumulative_magic_commit(),
+            register_filter_layout_commit(),
         ])
     }
 }
@@ -10371,9 +10372,12 @@ emit_min_tables (const std::string &target_name)
   for (int cl = 0; cl < MAX_MODE_CLASS; cl++)
     {
       std::string narrowest = "-";
+      /* genmodes never counts a boolean mode as a class's narrowest,
+	 keeping BImode out of the MODE_INT iteration range.  */
       for (size_t i = 0; i < union_modes.size (); i++)
 	if (union_modes[i].cl == cl
-	    && union_modes[i].per_target[target].present)
+	    && union_modes[i].per_target[target].present
+	    && !union_modes[i].per_target[target].boolean_flag)
 	  {
 	    narrowest = union_modes[i].name;
 	    break;
@@ -15527,18 +15531,6 @@ fn sign_compare_masks_commit() -> CommitPlan {
         Edit::Anchored {
             file: "gcc/defaults.h".into(),
             anchor: Anchor::once(
-                "p08c57-max-stack-alignment",
-                r##"#define MAX_STACK_ALIGNMENT \
-  (mt_active_target_scalars->x_max_stack_alignment ())
-"##,
-            ),
-            operation: Operation::Replace(r##"#define MAX_STACK_ALIGNMENT \
-  ((int) (mt_active_target_scalars->x_max_stack_alignment () & 0xffff))
-"##.to_string()),
-        },
-        Edit::Anchored {
-            file: "gcc/defaults.h".into(),
-            anchor: Anchor::once(
                 "p08c57-move-max",
                 r##"#define MOVE_MAX (mt_active_target_scalars->x_move_max ())
 "##,
@@ -15636,7 +15628,11 @@ fn sign_compare_masks_commit() -> CommitPlan {
              non-negative operand in either comparison direction, \
              at no semantic cost: every masked parameter is a \
              register count, a type size or an alignment, orders \
-             of magnitude below the mask."
+             of magnitude below the mask. MAX_STACK_ALIGNMENT alone \
+             stays uncast: x86 captures MAX_OFILE_ALIGNMENT there, \
+             1 << 31, past any int mask, so it keeps the port \
+             definition's unsigned type — its comparison partners \
+             are themselves masked or explicitly widened."
                 .to_string(),
         ],
         transforms: vec![transform],
@@ -16162,7 +16158,8 @@ fn cumulative_magic_commit() -> CommitPlan {
    objects; anchor the magic to the one registry every surface
    shares.  */
 extern const struct target_backend *const target_backend_registry[];
-#define CUMULATIVE_ARGS_MAGIC ((void *) &target_backend_registry)
+#define CUMULATIVE_ARGS_MAGIC \
+  (const_cast <void *> ((const void *) &target_backend_registry))
 #else
 #define CUMULATIVE_ARGS_MAGIC ((void *) &targetm.calls)
 #endif
@@ -16200,6 +16197,156 @@ extern const struct target_backend *const target_backend_registry[];
              registry, the one object every surface shares, keeping \
              the stale-handle check while making the helpers \
              identical everywhere."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 63: unify the operand_alternative bitfield layout across
+/// compilation surfaces. The register_filters and dependent_filters
+/// widths follow NUM_REGISTER_FILTERS, which differs per target
+/// (aarch64 defines four SME filters, x86 and m68k none), so the
+/// surfaces laid the structure's second word out differently while
+/// the -O0 COMDAT folding kept one arbitrary copy of the inline
+/// readers — the fourth instance of the class, this time carrying a
+/// layout skew no privatization can fix because host passes hand the
+/// records to helpers a target's own objects also instantiate. The
+/// superset maxima size the fields identically everywhere.
+fn register_filter_layout_commit() -> CommitPlan {
+    let maxima_values = Edit::Anchored {
+        file: "gcc/genmt-maxima.cc".into(),
+        anchor: Anchor::once(
+            "p08c63-maxima-values",
+            r##"  printf ("cumulative_args_size %d\n",
+	  (int) sizeof (CUMULATIVE_ARGS));
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  printf ("cumulative_args_size %d\n",
+	  (int) sizeof (CUMULATIVE_ARGS));
+  printf ("num_register_filters %d\n", NUM_REGISTER_FILTERS);
+  printf ("num_dependent_filters %d\n", NUM_DEPENDENT_FILTERS);
+"##
+            .to_string(),
+        ),
+    };
+
+    let maxima_merge = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p08c63-maxima-merge",
+            "\t\tprintf \"#define MT_MAX_CUMULATIVE_ARGS_SIZE %d\\n\", \\\n\t\t  mt_max[\"cumulative_args_size\"]; \\\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t\tprintf \"#define MT_MAX_CUMULATIVE_ARGS_SIZE %d\\n\", \\\n",
+                "\t\t  mt_max[\"cumulative_args_size\"]; \\\n",
+                "\t\tprintf \"#define MT_MAX_REGISTER_FILTERS %d\\n\", \\\n",
+                "\t\t  mt_max[\"num_register_filters\"]; \\\n",
+                "\t\tprintf \"#define MT_MAX_DEPENDENT_FILTERS %d\\n\", \\\n",
+                "\t\t  mt_max[\"num_dependent_filters\"]; \\\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let register_filters_width = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p08c63-register-filters-width",
+            r##"     to test whether REGNO is a valid start register for the operand.  */
+  unsigned int register_filters : MAX (NUM_REGISTER_FILTERS, 1);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"     to test whether REGNO is a valid start register for the operand.
+     Every compilation surface of a multi-target build must lay this
+     structure out identically — host passes hand these records to
+     inline helpers that a target's own objects also instantiate —
+     so the filter widths take the superset maxima there.  */
+#if ENABLE_MULTI_TARGET
+  unsigned int register_filters : MAX (MT_MAX_REGISTER_FILTERS, 1);
+#else
+  unsigned int register_filters : MAX (NUM_REGISTER_FILTERS, 1);
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
+    let dependent_filters_width = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p08c63-dependent-filters-width",
+            r##"  unsigned int dependent_filters : MAX (NUM_DEPENDENT_FILTERS, 1);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET
+  unsigned int dependent_filters : MAX (MT_MAX_DEPENDENT_FILTERS, 1);
+#else
+  unsigned int dependent_filters : MAX (NUM_DEPENDENT_FILTERS, 1);
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            maxima_values,
+            maxima_merge,
+            register_filters_width,
+            dependent_filters_width,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/genmt-maxima.cc",
+                Some("main"),
+                "Print the register and dependent filter counts.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                None,
+                "Merge MT_MAX_REGISTER_FILTERS and \
+                 MT_MAX_DEPENDENT_FILTERS into mt-maxima.h.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                Some("operand_alternative"),
+                "Size the filter bitfields by the superset maxima \
+                 in a multi-target build.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/63-filter-layout".into(),
+        title: "Lay operand_alternative out identically on every \
+                surface"
+            .into(),
+        body: vec![
+            "The widths of the register_filters and \
+             dependent_filters bitfields follow the target's filter \
+             counts, and aarch64 defines four SME register filters \
+             where x86 and m68k define none, so the compilation \
+             surfaces disagreed on the bit positions of everything \
+             behind the fields in the structure's second word. The \
+             inline readers are the same mergeable symbols the \
+             register-set iterator fell to: an unoptimized build \
+             keeps whichever surface's copy the linker meets first, \
+             and a copy from a target's objects then reads the \
+             host-written earlyclobber and memory_ok bits as a \
+             nonzero filter mask, which ira-lives asserts against \
+             on a zero-filter host. Privatizing the helpers cannot \
+             fix a layout skew — host passes hand the records to \
+             helpers a target's objects also instantiate — so the \
+             field widths take the superset maxima, making every \
+             surface's layout and every folded copy identical. The \
+             single-target structure is untouched."
                 .to_string(),
         ],
         transforms: vec![transform],
