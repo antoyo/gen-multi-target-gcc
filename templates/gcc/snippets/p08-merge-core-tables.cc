@@ -12,7 +12,7 @@ emit_core_table (const char *qualifier, const char *type,
   for (size_t i = 0; i < union_modes.size (); i++)
     {
       std::string text;
-      if (union_modes[i].per_target[target].present)
+      if (filler == NULL || union_modes[i].per_target[target].present)
 	text = row (i, target);
       else
 	text = filler;
@@ -36,9 +36,6 @@ emit_core_tables (const std::string &target_name)
       target = i;
   if (target == target_names.size ())
     fatal ("%s is not one of the dumped targets", target_name.c_str ());
-
-  const char *poly_filler
-    = poly_int_coeffs_param == 2 ? "{ 0, 0 }" : "{ 0 }";
 
   printf ("/* Generated automatically by genmodes-merge from the mode"
 	  " tables of:");
@@ -70,12 +67,11 @@ emit_core_tables (const std::string &target_name)
   printf ("};\n");
 
   emit_core_table ("CONST_MODE_PRECISION", "poly_uint16",
-		   "mode_precision", target, poly_filler,
-		   precision_row);
+		   "mode_precision", target, NULL, precision_row);
   emit_core_table ("CONST_MODE_SIZE", "poly_uint16", "mode_size",
-		   target, poly_filler, size_row);
+		   target, NULL, size_row);
   emit_core_table ("CONST_MODE_NUNITS", "poly_uint16", "mode_nunits",
-		   target, poly_filler, nunits_row);
+		   target, NULL, nunits_row);
   emit_core_table ("CONST_MODE_WIDER", "unsigned short", "mode_next",
 		   target, "E_VOIDmode", next_row);
   emit_core_table ("CONST_MODE_WIDER", "unsigned short", "mode_wider",
@@ -85,18 +81,18 @@ emit_core_tables (const std::string &target_name)
   emit_core_table ("CONST_MODE_INNER", "unsigned short", "mode_inner",
 		   target, "E_VOIDmode", inner_row);
   emit_core_table ("CONST_MODE_UNIT_SIZE", "unsigned char",
-		   "mode_unit_size", target, "0", unit_size_row);
+		   "mode_unit_size", target, NULL, unit_size_row);
   emit_core_table ("CONST_MODE_UNIT_PRECISION", "unsigned short",
-		   "mode_unit_precision", target, "0",
+		   "mode_unit_precision", target, NULL,
 		   unit_precision_row);
   emit_core_table ("CONST_MODE_COMPLEX", "unsigned short",
 		   "mode_complex", target, "E_VOIDmode", complex_row);
   emit_core_table ("CONST_MODE_MASK", "unsigned HOST_WIDE_INT",
-		   "mode_mask_array", target, "0", mask_row);
+		   "mode_mask_array", target, NULL, mask_row);
   emit_core_table ("CONST_MODE_IBIT", "unsigned char", "mode_ibit",
-		   target, "0", ibit_row);
+		   target, NULL, ibit_row);
   emit_core_table ("CONST_MODE_FBIT", "unsigned char", "mode_fbit",
-		   target, "0", fbit_row);
+		   target, NULL, fbit_row);
   emit_core_table ("CONST_MODE_BASE_ALIGN", "unsigned short",
 		   "mode_base_align", target, "0", base_align_row);
 

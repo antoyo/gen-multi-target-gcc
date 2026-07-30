@@ -13,8 +13,8 @@ poly_row (unsigned int value)
 
 /* Emit one table of the per-target data file: NAME, with one row per
    union mode produced by ROW, which receives the union index and the
-   target and returns the row text, or "" for an absent-mode row filled
-   with FILLER.  */
+   target and returns the row text; an absent-mode row is filled with
+   FILLER, or produced by ROW anyway when FILLER is null.  */
 
 static void
 emit_target_table (const char *name, size_t target, const char *filler,
@@ -24,7 +24,7 @@ emit_target_table (const char *name, size_t target, const char *filler,
   for (size_t i = 0; i < union_modes.size (); i++)
     {
       std::string text;
-      if (union_modes[i].per_target[target].present)
+      if (filler == NULL || union_modes[i].per_target[target].present)
 	text = row (i, target);
       else
 	text = filler;
@@ -36,9 +36,30 @@ emit_target_table (const char *name, size_t target, const char *filler,
 
 /* Row producers for emit_target_table.  */
 
+/* TARGET if it has union mode I, else the first target that does.
+   The value rows use it so a mode absent on a target still carries
+   its intrinsic properties: MAX_MODE_INT-style widest-mode idioms
+   index the tables directly, and a zeroed row breaks them — a zero
+   precision makes wide-int comparison folds return nonsense.  The
+   properties do not vary between defining targets.  The link rows
+   keep the absent filler, so mode iteration never leaves the
+   target.  */
+
+static size_t
+value_source_target (size_t i, size_t target)
+{
+  if (union_modes[i].per_target[target].present)
+    return target;
+  for (size_t other = 0; other < target_names.size (); other++)
+    if (union_modes[i].per_target[other].present)
+      return other;
+  return target;
+}
+
 static std::string
 precision_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   const target_mode &record = union_modes[i].per_target[target];
   if (record.precision != (unsigned int) -1)
     return poly_row (record.precision);
@@ -54,12 +75,14 @@ precision_row (size_t i, size_t target)
 static std::string
 size_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   return poly_row (union_modes[i].per_target[target].bytesize);
 }
 
 static std::string
 nunits_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   return poly_row (union_modes[i].per_target[target].ncomponents);
 }
 
@@ -156,6 +179,7 @@ inner_row (size_t i, size_t target)
 static std::string
 unit_size_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   size_t unit = unit_index (i, target);
   char text[32];
   snprintf (text, sizeof text, "%u",
@@ -166,6 +190,7 @@ unit_size_row (size_t i, size_t target)
 static std::string
 unit_precision_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   const target_mode &unit
     = union_modes[unit_index (i, target)].per_target[target];
   char text[32];
@@ -185,6 +210,7 @@ complex_row (size_t i, size_t target)
 static std::string
 mask_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   const target_mode &record = union_modes[i].per_target[target];
   char text[48];
   if (record.precision != (unsigned int) -1)
@@ -198,6 +224,7 @@ mask_row (size_t i, size_t target)
 static std::string
 ibit_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   char text[16];
   snprintf (text, sizeof text, "%u", union_modes[i].per_target[target].ibit);
   return text;
@@ -206,6 +233,7 @@ ibit_row (size_t i, size_t target)
 static std::string
 fbit_row (size_t i, size_t target)
 {
+  target = value_source_target (i, target);
   char text[16];
   snprintf (text, sizeof text, "%u", union_modes[i].per_target[target].fbit);
   return text;
@@ -254,26 +282,20 @@ emit_target_tables (const std::string &target_name)
   printf ("const struct mode_tables mt_mode_tables_%s =\n{\n",
 	  target_name.c_str ());
 
-  emit_target_table ("mode_precision", target,
-		     poly_int_coeffs_param == 2 ? "{ 0, 0 }" : "{ 0 }",
-		     precision_row);
-  emit_target_table ("mode_size", target,
-		     poly_int_coeffs_param == 2 ? "{ 0, 0 }" : "{ 0 }",
-		     size_row);
-  emit_target_table ("mode_nunits", target,
-		     poly_int_coeffs_param == 2 ? "{ 0, 0 }" : "{ 0 }",
-		     nunits_row);
+  emit_target_table ("mode_precision", target, NULL, precision_row);
+  emit_target_table ("mode_size", target, NULL, size_row);
+  emit_target_table ("mode_nunits", target, NULL, nunits_row);
   emit_target_table ("mode_next", target, "E_VOIDmode", next_row);
   emit_target_table ("mode_wider", target, "E_VOIDmode", wider_row);
   emit_target_table ("mode_2xwider", target, "E_VOIDmode", wider_2x_row);
   emit_target_table ("mode_inner", target, "E_VOIDmode", inner_row);
-  emit_target_table ("mode_unit_size", target, "0", unit_size_row);
-  emit_target_table ("mode_unit_precision", target, "0",
+  emit_target_table ("mode_unit_size", target, NULL, unit_size_row);
+  emit_target_table ("mode_unit_precision", target, NULL,
 		     unit_precision_row);
   emit_target_table ("mode_complex", target, "E_VOIDmode", complex_row);
-  emit_target_table ("mode_mask_array", target, "0", mask_row);
-  emit_target_table ("mode_ibit", target, "0", ibit_row);
-  emit_target_table ("mode_fbit", target, "0", fbit_row);
+  emit_target_table ("mode_mask_array", target, NULL, mask_row);
+  emit_target_table ("mode_ibit", target, NULL, ibit_row);
+  emit_target_table ("mode_fbit", target, NULL, fbit_row);
   emit_target_table ("mode_base_align", target, "0", base_align_row);
 
   printf ("  /* class_narrowest_mode: this target's narrowest mode of\n"
