@@ -781,9 +781,14 @@ fn option_tables_commit() -> CommitPlan {
                  active target's\n",
                 "# pointer in a multi-target build; a declaration \
                  must not expand\n",
-                "# the routing macro.\n",
+                "# the routing macro.  A table owner's rename macro \
+                 must expand:\n",
+                "# the declaration gives the owner's const \
+                 definition external\n",
+                "# linkage.\n",
                 "if (have_target_block)\n",
-                "\tprint \"#ifndef global_options_init\"\n",
+                "\tprint \"#if !defined (global_options_init) || \
+                 defined (MT_OWN_OPTION_TABLES)\"\n",
                 "print \"extern const struct gcc_options \
                  global_options_init;\"\n",
                 "if (have_target_block)\n",
