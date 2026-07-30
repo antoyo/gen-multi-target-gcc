@@ -84,6 +84,7 @@ impl Phase for Activation {
             iterator_comdat_commit(),
             cumulative_magic_commit(),
             register_filter_layout_commit(),
+            target_library_guard_commit(),
         ])
     }
 }
@@ -16347,6 +16348,168 @@ fn register_filter_layout_commit() -> CommitPlan {
              field widths take the superset maxima, making every \
              surface's layout and every folded copy identical. The \
              single-target structure is untouched."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 64: keep the runtime target flip out of target-library
+/// builds. libgcc's crtstuff and libgcov compile tm.h with
+/// USED_FOR_TARGET defined (via tconfig.h); the flip blocks pulled
+/// register-tables.h — whose declarations need the compiler's own
+/// HOST_WIDE_INT — into those translation units and routed target
+/// macros through compiler-internal runtime objects no target
+/// library links. Every defaults.h flip guard takes the canonical
+/// USED_FOR_TARGET exclusion; target libraries keep the primary's
+/// raw constants, exactly as a single-target build compiles them.
+fn target_library_guard_commit() -> CommitPlan {
+    let maxima_guard = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c64-maxima-guard",
+            r##"#ifndef MAX_HARD_REGISTERS
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifndef MAX_HARD_REGISTERS
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (USED_FOR_TARGET)
+"##
+            .to_string(),
+        ),
+    };
+
+    let flip_guard = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c64-flip-guard",
+            r##"   MT_NATIVE_REGISTER_CONSTANTS.  */
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"   MT_NATIVE_REGISTER_CONSTANTS.  Target libraries compile
+   tm.h too, under USED_FOR_TARGET; they keep the raw
+   constants.  */
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE) \
+  && !defined (USED_FOR_TARGET)
+"##
+            .to_string(),
+        ),
+    };
+
+    let dwarf_address_guard = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c64-dwarf-address-guard",
+            r##"#ifndef DWARF2_ADDR_SIZE
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifndef DWARF2_ADDR_SIZE
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE) \
+  && !defined (USED_FOR_TARGET)
+"##
+            .to_string(),
+        ),
+    };
+
+    let pointer_units_guard = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c64-pointer-units-guard",
+            r##"#ifndef POINTER_SIZE_UNITS
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#ifndef POINTER_SIZE_UNITS
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE) \
+  && !defined (USED_FOR_TARGET)
+"##
+            .to_string(),
+        ),
+    };
+
+    let stack_alignment_guard = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c64-stack-alignment-guard",
+            r##"   would otherwise redefine over it.  */
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE)
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"   would otherwise redefine over it.  */
+#if ENABLE_MULTI_TARGET && !defined (GENERATOR_FILE) \
+  && !defined (IN_TARGET_CODE) \
+  && !defined (MT_NATIVE_REGISTER_CONSTANTS) \
+  && !defined (MT_NATIVE_TARGET_SURFACE) \
+  && !defined (USED_FOR_TARGET)
+"##
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            maxima_guard,
+            flip_guard,
+            dwarf_address_guard,
+            pointer_units_guard,
+            stack_alignment_guard,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Exclude USED_FOR_TARGET consumers from the \
+                 multi-target flips.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/64-target-library-guard".into(),
+        title: "Keep the runtime target flip out of target-library \
+                builds"
+            .into(),
+        body: vec![
+            "Target libraries compile tm.h with USED_FOR_TARGET \
+             defined through tconfig.h, and the multi-target flip \
+             blocks pulled register-tables.h — whose declarations \
+             need the compiler's own HOST_WIDE_INT — into crtstuff \
+             and libgcov while routing target macros through \
+             runtime objects only the compiler links. Every flip \
+             guard takes the canonical USED_FOR_TARGET exclusion, \
+             so a target library sees the primary's raw constants, \
+             exactly as a single-target build compiles it."
                 .to_string(),
         ],
         transforms: vec![transform],
