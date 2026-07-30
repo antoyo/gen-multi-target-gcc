@@ -1964,6 +1964,54 @@ fn mode_const_commit() -> CommitPlan {
         ),
     };
 
+    let merge_variance_helpers = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-variance-helpers",
+            r##"/* Union-wide property variance, for the CONST_MODE_* defines and the
+   inline fast paths.  */
+
+struct union_variance
+{
+  bool nunits;
+  bool bytesize;
+  bool alignment;
+  bool ibit;
+  bool fbit;
+};
+
+static union_variance
+compute_union_variance (void)
+{
+  union_variance variance = union_variance ();
+  for (size_t i = 0; i < union_modes.size (); i++)
+    {
+      std::string variants = variant_properties (union_modes[i]);
+      if (variants.find ("ncomponents") != std::string::npos
+	  || variants.find ("precision") != std::string::npos)
+	variance.nunits = true;
+      if (variants.find ("bytesize") != std::string::npos)
+	variance.bytesize = true;
+      if (variants.find ("alignment") != std::string::npos)
+	variance.alignment = true;
+      if (variants.find ("ibit") != std::string::npos)
+	variance.ibit = true;
+      if (variants.find ("fbit") != std::string::npos)
+	variance.fbit = true;
+    }
+  return variance;
+}
+
+/* The union index of NAME, which must exist.  */
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"/* The union index of NAME, which must exist.  */
+"##
+            .to_string(),
+        ),
+    };
+
     let merge_inline_variance = Edit::Anchored {
         file: "gcc/genmodes-merge.cc".into(),
         anchor: Anchor::once(
@@ -2067,6 +2115,7 @@ fn mode_const_commit() -> CommitPlan {
 
     let transform = Transform {
         edits: vec![
+            merge_variance_helpers,
             merge_inline_variance,
             merge_inline_externs,
             merge_inline_nunits,
