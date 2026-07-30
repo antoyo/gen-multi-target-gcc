@@ -81,9 +81,12 @@ emit_min_tables (const std::string &target_name)
   for (int cl = 0; cl < MAX_MODE_CLASS; cl++)
     {
       std::string narrowest = "-";
+      /* genmodes never counts a boolean mode as a class's narrowest,
+	 keeping BImode out of the MODE_INT iteration range.  */
       for (size_t i = 0; i < union_modes.size (); i++)
 	if (union_modes[i].cl == cl
-	    && union_modes[i].per_target[target].present)
+	    && union_modes[i].per_target[target].present
+	    && !union_modes[i].per_target[target].boolean_flag)
 	  {
 	    narrowest = union_modes[i].name;
 	    break;
