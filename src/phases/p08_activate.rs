@@ -762,6 +762,37 @@ fn option_tables_commit() -> CommitPlan {
         ),
     };
 
+    let opth_init_declaration = Edit::Anchored {
+        file: "gcc/opth-gen.awk".into(),
+        anchor: Anchor::once(
+            "p08-opth-init-declaration",
+            concat!(
+                "print \"extern struct gcc_options \
+                 global_options;\"\n",
+                "print \"extern const struct gcc_options \
+                 global_options_init;\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "print \"extern struct gcc_options \
+                 global_options;\"\n",
+                "# opts.h routes global_options_init through the \
+                 active target's\n",
+                "# pointer in a multi-target build; a declaration \
+                 must not expand\n",
+                "# the routing macro.\n",
+                "if (have_target_block)\n",
+                "\tprint \"#ifndef global_options_init\"\n",
+                "print \"extern const struct gcc_options \
+                 global_options_init;\"\n",
+                "if (have_target_block)\n",
+                "\tprint \"#endif\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let transform = Transform {
         edits: vec![
             opts_header,
@@ -770,6 +801,7 @@ fn option_tables_commit() -> CommitPlan {
             opts_call_site,
             c_opts_call_site,
             c_opts_init_call_site,
+            opth_init_declaration,
             descriptor_own_tables,
             registry_own_tables,
             registry_install,
@@ -781,6 +813,12 @@ fn option_tables_commit() -> CommitPlan {
                 None,
                 "Mark the generated unit a table owner and define the \
                  active pointers at its tables.",
+            ),
+            LogEntry::new(
+                "gcc/opth-gen.awk",
+                None,
+                "Guard the global_options_init declaration against \
+                 the multi-target routing macro.",
             ),
             LogEntry::new(
                 "gcc/c-family/c-opts.cc",
