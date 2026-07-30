@@ -35,4 +35,7 @@ function mt_print_renames(  mt_names, mt_count, mt_i, mt_lang)
             mt_prefix mt_lang "_handle_option_auto"
     }
     print ""
+    print "/* This unit owns option tables; see opts.h.  */"
+    print "#define MT_OWN_OPTION_TABLES 1"
+    print ""
 }

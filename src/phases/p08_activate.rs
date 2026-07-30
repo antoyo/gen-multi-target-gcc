@@ -1964,6 +1964,31 @@ fn mode_const_commit() -> CommitPlan {
         ),
     };
 
+    let merge_inline_variance = Edit::Anchored {
+        file: "gcc/genmodes-merge.cc".into(),
+        anchor: Anchor::once(
+            "p08c6-merge-inline-variance",
+            concat!(
+                "emit_union_inline_header (void)\n",
+                "{\n",
+                "  union_variance variance = \
+                 compute_union_variance ();\n",
+                "\n",
+                "  printf (\"/* Generated automatically by \
+                 genmodes-merge from the mode\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "emit_union_inline_header (void)\n",
+                "{\n",
+                "  printf (\"/* Generated automatically by \
+                 genmodes-merge from the mode\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let merge_inline_externs = Edit::Anchored {
         file: "gcc/genmodes-merge.cc".into(),
         anchor: Anchor::once(
@@ -2042,6 +2067,7 @@ fn mode_const_commit() -> CommitPlan {
 
     let transform = Transform {
         edits: vec![
+            merge_inline_variance,
             merge_inline_externs,
             merge_inline_nunits,
             merge_inline_inner,
@@ -5380,7 +5406,9 @@ fn machine_thunk_commit() -> CommitPlan {
         file: "gcc/gengtype.cc".into(),
         anchor: Anchor::once(
             "p08c11-gengtype-emission",
-            r##"	oprintf (output_header, "(X) do { \\\n");
+            r##"	oprintf (output_header, "#define gt_%s_", wtd->prefix);
+	output_mangled_typename (output_header, s);
+	oprintf (output_header, "(X) do { \\\n");
 	oprintf (output_header,
 		 "  if ((intptr_t)(X) != 0) gt_%sx_%s (X);\\\n",
 		 wtd->prefix, s_id_for_tag);
@@ -5388,7 +5416,19 @@ fn machine_thunk_commit() -> CommitPlan {
 "##,
         ),
         operation: Operation::Replace(
-            r##"	oprintf (output_header, "(X) do { \\\n");
+            r##"	if (mt_prefix_string != NULL)
+	  {
+	    /* The main run's header is read alongside this one and
+	       may define the wrapper already — machine_function's
+	       routes through the registry; this run's local marker
+	       takes over.  */
+	    oprintf (output_header, "#undef gt_%s_", wtd->prefix);
+	    output_mangled_typename (output_header, s);
+	    oprintf (output_header, "\n");
+	  }
+	oprintf (output_header, "#define gt_%s_", wtd->prefix);
+	output_mangled_typename (output_header, s);
+	oprintf (output_header, "(X) do { \\\n");
 	if (mt_thunk_type_string != NULL
 	    && strcmp (s->u.s.tag, mt_thunk_type_string) == 0)
 	  {
@@ -9300,6 +9340,32 @@ fn constraint_ops_commit() -> CommitPlan {
         ),
     };
 
+    let descriptor_recog_route = Edit::Anchored {
+        file: "gcc/recog.h".into(),
+        anchor: Anchor::once(
+            "p08c31-recog-native-surface",
+            r##"#if ENABLE_MULTI_TARGET && !defined IN_TARGET_CODE
+/* Core code addresses the active target's instruction table through
+   the backend descriptor; target code and the registry itself keep
+   the underlying array in scope.  */
+#define insn_data (this_target_backend->x_insn_data)
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET && !defined IN_TARGET_CODE \
+  && !defined MT_NATIVE_TARGET_SURFACE
+/* Core code addresses the active target's instruction table through
+   the backend descriptor; target code and the registry itself keep
+   the underlying array in scope — as does a native descriptor
+   surface, whose tm.h renames the array to the target's own.  */
+#define insn_data (this_target_backend->x_insn_data)
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
     let descriptor_include = Edit::Anchored {
         file: "gcc/target-backend-def.cc".into(),
         anchor: Anchor::once(
@@ -9373,6 +9439,7 @@ fn constraint_ops_commit() -> CommitPlan {
             ops_header,
             descriptor_field,
             descriptor_surface_define,
+            descriptor_recog_route,
             descriptor_include,
             descriptor_adapters,
             descriptor_initializer,
@@ -9383,6 +9450,12 @@ fn constraint_ops_commit() -> CommitPlan {
                 "gcc/tm-preds-ops.h",
                 None,
                 "New file.",
+            ),
+            LogEntry::new(
+                "gcc/recog.h",
+                None,
+                "Keep insn_data unrouted on a native descriptor \
+                 surface.",
             ),
             LogEntry::new(
                 "gcc/target-backend.h",
