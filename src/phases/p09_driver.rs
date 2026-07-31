@@ -21,7 +21,11 @@ impl Phase for Driver {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![target_option_commit(), print_multi_targets_commit()])
+        Ok(vec![
+            target_option_commit(),
+            print_multi_targets_commit(),
+            driver_specs_commit(),
+        ])
     }
 }
 
@@ -343,6 +347,423 @@ fn print_multi_targets_commit() -> CommitPlan {
              -print-multi-lib family in spirit. The option rides \
              the same early consumption pass as --target=, so a \
              single-target driver keeps rejecting it."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 3: per-target driver spec capture. The driver's spec
+/// strings (ASM_SPEC, EXTRA_SPECS, DRIVER_SELF_SPECS,
+/// OPTION_DEFAULT_SPECS) are baked from the primary's headers at
+/// build time; a new driver-specs.cc, compiled once per enabled
+/// target inside that target's header context, captures each
+/// target's values, and the driver installs the selected
+/// secondary's asm and named specs over its built-ins before any
+/// spec is processed. Self specs and option defaults are captured
+/// but not run (foreign-option-text routing is the follow-up).
+fn driver_specs_commit() -> CommitPlan {
+    let new_fragment_header = Edit::NewFile {
+        path: "gcc/driver-spec-macros.h".into(),
+        contents: include_str!(
+            "../../templates/gcc/driver-spec-macros.h"
+        )
+        .to_string(),
+    };
+
+    // The PIE fragments were private to gcc.cc, defined ahead of the
+    // spec strings it bakes in; target macros compose with them (m68k's
+    // ASM_PCREL_SPEC), so the capture context needs the same
+    // vocabulary.  Hoist the block into the shared header.
+    let hoist_pie_fragments = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-pie-fragments",
+            include_str!(
+                "../../templates/gcc/snippets/p09-pie-spec-block.txt"
+            ),
+        ),
+        operation: Operation::Replace(
+            "#include \"driver-spec-macros.h\"\n".to_string(),
+        ),
+    };
+
+    let new_specs_header = Edit::NewFile {
+        path: "gcc/mt-driver-specs.h".into(),
+        contents: include_str!("../../templates/gcc/mt-driver-specs.h")
+            .to_string(),
+    };
+    let new_specs_source = Edit::NewFile {
+        path: "gcc/driver-specs.cc".into(),
+        contents: include_str!("../../templates/gcc/driver-specs.cc")
+            .to_string(),
+    };
+
+    // The captures link into every driver binary (xgcc, cpp, and the
+    // language drivers all link GCC_OBJS); prerequisite lists expand
+    // when a rule is parsed, so the append sits at the definition.
+    let makefile_driver_objects = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p09c3-makefile-driver-objects",
+            concat!(
+                "# Object files for gcc many-languages driver.\n",
+                "GCC_OBJS = gcc.o gcc-main.o ggc-none.o \
+                 gcc-urlifier.o options-urls.o\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# Object files for gcc many-languages driver.\n",
+                "GCC_OBJS = gcc.o gcc-main.o ggc-none.o \
+                 gcc-urlifier.o options-urls.o\n",
+                "ifneq ($(multi_target_tags),)\n",
+                "# Each enabled target's captured driver specs link \
+                 into every driver.\n",
+                "GCC_OBJS += $(multi_target_tags:%=mt-%/driver-specs.o)\n",
+                "endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_rule = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p09c3-makefile-rule",
+            concat!(
+                "# The registry enumerates the enabled targets' \
+                 descriptors through\n",
+                "# this generated list.\n",
+                "mt-backend-list.h: Makefile\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            concat!(
+                "# Each target's driver-facing specs: the shared \
+                 source file compiled\n",
+                "# inside the target's header context.\n",
+                "$(multi_target_tags:%=mt-%/driver-specs.o): \\\n",
+                "  mt-%/driver-specs.o: $(srcdir)/driver-specs.cc \\\n",
+                "  $(srcdir)/mt-driver-specs.h \
+                 $(srcdir)/driver-spec-macros.h \\\n",
+                "  mt-config-%.sh $(CONFIG_H) \\\n",
+                "  mt-%/insn-modes.dump $(mt_context_prerequisites)\n",
+                "\t. ./mt-config-$*.sh; \\\n",
+                "\t$(COMPILER) -c $(ALL_COMPILERFLAGS) \
+                 $(mt_host_context_flags) \\\n",
+                "\t  -I mt-$* $(ALL_CPPFLAGS) \\\n",
+                "\t  -DMT_DRIVER_SPECS_SYMBOL=mt_driver_specs_$* \\\n",
+                "\t  -DMT_BACKEND_TRIPLE=\"\\\"$$mt_triple\\\"\" \\\n",
+                "\t  -o $@ $<\n",
+                "\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let makefile_gcc_object_dep = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p09c3-makefile-gcc-dep",
+            concat!(
+                "# The driver validates --target= against the enabled \
+                 targets.\n",
+                "CFLAGS-gcc.o += \\\n",
+                "  -DMT_SECONDARY_TARGET_TRIPLES=\
+\"\\\"$(multi_target_triples)\\\"\"\n",
+                "endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# The driver validates --target= against the enabled \
+                 targets.\n",
+                "CFLAGS-gcc.o += \\\n",
+                "  -DMT_SECONDARY_TARGET_TRIPLES=\
+\"\\\"$(multi_target_triples)\\\"\"\n",
+                "gcc.o: mt-backend-list.h\n",
+                "endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let registry = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-registry",
+            concat!(
+                "#if ENABLE_MULTI_TARGET && defined \
+                 (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "/* The target selected with --target=, or null for \
+                 the primary.  */\n",
+                "static const char *mt_selected_target;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+#include "mt-driver-specs.h"
+
+/* The enabled targets' captured driver specs, one per tag, compiled
+   from driver-specs.cc inside each target's own header context.  */
+#define MT_BACKEND(tag) \
+  extern const struct mt_driver_specs mt_driver_specs_##tag;
+#include "mt-backend-list.h"
+#undef MT_BACKEND
+
+static const struct mt_driver_specs *const mt_driver_specs_registry[] =
+{
+#define MT_BACKEND(tag) &mt_driver_specs_##tag,
+#include "mt-backend-list.h"
+#undef MT_BACKEND
+};
+
+/* The selected secondary's capture, or null when the primary
+   runs.  */
+static const struct mt_driver_specs *mt_selected_capture;
+
+/* The target selected with --target=, or null for the primary.  */
+static const char *mt_selected_target;
+"##
+            .to_string(),
+        ),
+    };
+
+    let install_function = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-install",
+            concat!(
+                "  cc1_spec = concat (\"-fmulti-target=\", \
+                 mt_selected_target, \" \",\n",
+                "\t\t     cc1_spec, NULL);\n",
+                "}\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"  cc1_spec = concat ("-fmulti-target=", mt_selected_target, " ",
+		     cc1_spec, NULL);
+}
+
+/* When a secondary target is selected, install its captured specs
+   over the driver's built-in ones: the assembler spec, and the
+   named specs it references through %(name), which set_spec enters
+   into the list every later expansion resolves names against.
+   This runs inside set_up_specs, once every spec source has been
+   read and before switch validation, so switches that only the
+   selection's specs match validate.  The captured option defaults
+   are not run: they act on configure-time defaults, which only the
+   primary has.  */
+
+static void
+mt_install_driver_specs (void)
+{
+  if (mt_selected_capture == NULL)
+    return;
+  set_spec ("asm", mt_selected_capture->asm_spec, false);
+  for (size_t entry = 0;
+       entry < mt_selected_capture->num_extra_specs; entry++)
+    set_spec (mt_selected_capture->extra_specs[entry].name,
+	      mt_selected_capture->extra_specs[entry].spec, false);
+}
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
+    let resolve_capture = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-resolve-capture",
+            concat!(
+                "  spec_machine = mt_selected_target;\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"  spec_machine = mt_selected_target;
+
+  if (strcmp (mt_selected_target, DEFAULT_TARGET_MACHINE) != 0)
+    {
+      for (size_t index = 0;
+	   index < ARRAY_SIZE (mt_driver_specs_registry); index++)
+	if (strcmp (mt_driver_specs_registry[index]->triple,
+		    mt_selected_target) == 0)
+	  {
+	    mt_selected_capture = mt_driver_specs_registry[index];
+	    break;
+	  }
+      /* The validation above walked the same target set.  */
+      if (mt_selected_capture == NULL)
+	gcc_unreachable ();
+    }
+}
+"##
+            .to_string(),
+        ),
+    };
+
+    let call_site = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-call-site",
+            concat!(
+                "  /* Now we have the specs.\n",
+                "     Set the `valid' bits for switches that match \
+                 anything in any spec.  */\n",
+                "\n",
+                "  validate_all_switches ();\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Now we have the specs.\n",
+                "     Set the `valid' bits for switches that match \
+                 anything in any spec.  */\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  /* A selected secondary's captured specs go in \
+                 first: switches that\n",
+                "     only its specs match must validate.  */\n",
+                "  mt_install_driver_specs ();\n",
+                "#endif\n",
+                "  validate_all_switches ();\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            new_fragment_header,
+            hoist_pie_fragments,
+            new_specs_header,
+            new_specs_source,
+            makefile_driver_objects,
+            makefile_rule,
+            makefile_gcc_object_dep,
+            registry,
+            resolve_capture,
+            install_function,
+            call_site,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/driver-spec-macros.h",
+                None,
+                "New file, holding the PIE spec fragments moved out \
+                 of gcc.cc.",
+            ),
+            LogEntry::new(
+                "gcc/mt-driver-specs.h",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/driver-specs.cc",
+                None,
+                "New file.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("GCC_OBJS"),
+                "Add the captured driver specs in multi-target \
+                 builds.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/driver-specs.o"),
+                "New rule.",
+            ),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("gcc.o"),
+                "Depend on the target list header.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("PIE_SPEC, FPIE_SPEC, FPIC_SPEC, \
+                      FPIE_OR_FPIC_SPEC"),
+                "Move the fragment block to driver-spec-macros.h and \
+                 include it.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_driver_specs_registry, \
+                      mt_selected_capture, \
+                      mt_install_driver_specs"),
+                "New.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_handle_target_option"),
+                "Resolve the selection's capture.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::set_up_specs"),
+                "Install the selection's specs before validating \
+                 switches.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p09-driver/3-driver-specs".into(),
+        title: "Driver: capture each target's specs".into(),
+        body: vec![
+            "The driver's spec strings — ASM_SPEC, the EXTRA_SPECS \
+             it names, OPTION_DEFAULT_SPECS — are baked from the \
+             primary's headers at build time, so a selected \
+             secondary would assemble with the primary's assembler \
+             options. A new driver-specs.cc, compiled once per \
+             enabled target inside that target's header context \
+             (the target-backend-def.cc pattern), captures each \
+             target's values; every driver binary links the \
+             captures, and when a secondary is selected the driver \
+             installs its assembler spec and its named specs over \
+             the built-ins once every spec source has been read and \
+             before switch validation — switches that only the \
+             selection's specs match, aarch64's -mbig-endian, must \
+             validate. The PIE option-matching \
+             fragments gcc.cc has always defined privately ahead of \
+             the spec strings it bakes in move to a shared \
+             driver-spec-macros.h: target macros compose their \
+             specs with them — m68k's ASM_PCREL_SPEC does — so the \
+             capture context needs the same vocabulary. Installing \
+             the named specs \
+             matters as much as the assembler spec itself: a \
+             target's ASM_SPEC is commonly just %(name) references \
+             — m68k's is exactly that pair — which set_spec enters \
+             into the list every later expansion resolves against. \
+             A target's DRIVER_SELF_SPECS travel with the capture \
+             too, but are not run yet: self-spec output is decoded \
+             with the driver's own — the primary's — option tables, \
+             and a foreign target's normalizations collide with \
+             primary options of the same name but a different value \
+             space (aarch64's forced -mabi=lp64 meets x86's \
+             -mabi=ms/sysv), the same collision any foreign option \
+             text hits today; running them rides on the follow-up \
+             that routes foreign option text through the driver \
+             undecoded. \
+             The captured option defaults are not run: they act on \
+             configure-time defaults, which only the primary has — \
+             the names collide across targets, so running one \
+             target's entries against another's configured values \
+             would smuggle, say, the primary's --with-arch into an \
+             aarch64 cc1. Spec functions a capture references \
+             (aarch64's %:rewrite_march family) are not carried \
+             over yet, so options that reach them under a secondary \
+             selection fail with the driver's usual unknown spec \
+             function error; carrying the functions needs the \
+             target's common code in the driver and stays a \
+             follow-up. A single-target driver is unchanged."
                 .to_string(),
         ],
         transforms: vec![transform],
