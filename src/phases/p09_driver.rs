@@ -21,7 +21,7 @@ impl Phase for Driver {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![target_option_commit()])
+        Ok(vec![target_option_commit(), print_multi_targets_commit()])
     }
 }
 
@@ -254,6 +254,95 @@ mt_route_target_to_cc1 (void)
              its captured specs. The last --target= wins, as \
              repeated options conventionally do. A single-target \
              driver is unchanged and keeps rejecting the option."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 2: -print-multi-targets lists the primary and every enabled
+/// secondary, one triple per line — the introspection surface the
+/// testsuite's effective-target checks and build scripts key on. It
+/// rides the same consumption pass as --target=, so a single-target
+/// driver keeps rejecting it.
+fn print_multi_targets_commit() -> CommitPlan {
+    let consume = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c2-consume",
+            concat!(
+                "      if (options[in].opt_index == OPT_SPECIAL_unknown\n",
+                "\t  && options[in].arg != NULL\n",
+                "\t  && startswith (options[in].arg, \"--target=\"))\n",
+                "\t{\n",
+                "\t  mt_selected_target\n",
+                "\t    = options[in].arg + strlen (\"--target=\");\n",
+                "\t  continue;\n",
+                "\t}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "      if (options[in].opt_index == OPT_SPECIAL_unknown\n",
+                "\t  && options[in].arg != NULL\n",
+                "\t  && startswith (options[in].arg, \"--target=\"))\n",
+                "\t{\n",
+                "\t  mt_selected_target\n",
+                "\t    = options[in].arg + strlen (\"--target=\");\n",
+                "\t  continue;\n",
+                "\t}\n",
+                "      if (options[in].opt_index == OPT_SPECIAL_unknown\n",
+                "\t  && options[in].arg != NULL\n",
+                "\t  && strcmp (options[in].arg, \"-print-multi-targets\") == 0)\n",
+                "\t{\n",
+                "\t  /* One triple per line, primary first: the stable\n",
+                "\t     introspection surface for the testsuite and build\n",
+                "\t     scripts.  */\n",
+                "\t  printf (\"%s\\n\", DEFAULT_TARGET_MACHINE);\n",
+                "\t  const char *mt_list = MT_SECONDARY_TARGET_TRIPLES;\n",
+                "\t  while (*mt_list != '\\0')\n",
+                "\t    {\n",
+                "\t      const char *mt_end = strchr (mt_list, ' ');\n",
+                "\t      size_t mt_span = mt_end != NULL\n",
+                "\t\t? (size_t) (mt_end - mt_list) : strlen (mt_list);\n",
+                "\t      printf (\"%.*s\\n\", (int) mt_span, mt_list);\n",
+                "\t      mt_list = mt_end != NULL\n",
+                "\t\t? mt_end + 1 : mt_list + mt_span;\n",
+                "\t    }\n",
+                "\t  exit (0);\n",
+                "\t}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![consume],
+        log: vec![
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_handle_target_option"),
+                "Handle -print-multi-targets.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p09-driver/2-print-multi-targets".into(),
+        title: "Driver: list the enabled targets with \
+                -print-multi-targets"
+            .into(),
+        body: vec![
+            "The multi-target driver answers -print-multi-targets \
+             with the primary and every enabled secondary, one \
+             triple per line and the primary first — the stable \
+             introspection surface the testsuite's effective-target \
+             checks and build scripts key on, matching the \
+             -print-multi-lib family in spirit. The option rides \
+             the same early consumption pass as --target=, so a \
+             single-target driver keeps rejecting it."
                 .to_string(),
         ],
         transforms: vec![transform],
