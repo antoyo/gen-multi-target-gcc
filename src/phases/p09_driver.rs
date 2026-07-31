@@ -118,6 +118,18 @@ mt_handle_target_option (struct cl_decoded_option *options,
 		 MT_SECONDARY_TARGET_TRIPLES);
 
   spec_machine = mt_selected_target;
+}
+
+/* Route the --target= selection to cc1 by prepending
+   -fmulti-target= to the cc1 spec.  This runs after the specs are
+   set up, so it composes with a specs file's own cc1 spec instead
+   of being replaced by it.  */
+
+static void
+mt_route_target_to_cc1 (void)
+{
+  if (mt_selected_target == NULL)
+    return;
   cc1_spec = concat ("-fmulti-target=", mt_selected_target, " ",
 		     cc1_spec, NULL);
 }
@@ -148,13 +160,49 @@ mt_handle_target_option (struct cl_decoded_option *options,
                  &decoded_options_count);\n",
                 "#endif\n",
                 "  set_up_specs ();\n",
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  mt_route_target_to_cc1 ();\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let option_defaults = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c1-option-defaults",
+            concat!(
+                "  /* Process any configure-time defaults specified                  for the command line\n",
+                "     options, via OPTION_DEFAULT_SPECS.  */\n",
+                "  for (i = 0; i < ARRAY_SIZE                  (option_default_specs); i++)\n",
+                "    do_option_spec (option_default_specs[i].name,\n",
+                "\t\t    option_default_specs[i].spec);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* Process any configure-time defaults specified                  for the command line\n",
+                "     options, via OPTION_DEFAULT_SPECS.  */\n",
+                "#if ENABLE_MULTI_TARGET                  && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  /* The primary's configured option defaults must                  not reach another\n",
+                "     target's cc1; a target's own defaults arrive                  with its captured\n",
+                "     specs.  */\n",
+                "  if (mt_selected_target == NULL\n",
+                "      || strcmp (mt_selected_target,                  DEFAULT_TARGET_MACHINE) == 0)\n",
+                "#endif\n",
+                "    for (i = 0; i < ARRAY_SIZE                  (option_default_specs); i++)\n",
+                "      do_option_spec (option_default_specs[i].name,\n",
+                "\t\t      option_default_specs[i].spec);\n",
             )
             .to_string(),
         ),
     };
 
     let transform = Transform {
-        edits: vec![makefile_triples, handler, call_site],
+        edits: vec![makefile_triples, handler, call_site,
+                    option_defaults],
         log: vec![
             LogEntry::new(
                 "gcc/Makefile.in",
@@ -164,14 +212,20 @@ mt_handle_target_option (struct cl_decoded_option *options,
             ),
             LogEntry::new(
                 "gcc/gcc.cc",
-                Some("mt_selected_target, mt_handle_target_option"),
+                Some("mt_selected_target, mt_handle_target_option, \
+                      mt_route_target_to_cc1"),
                 "New.",
             ),
             LogEntry::new(
                 "gcc/gcc.cc",
                 Some("driver::main"),
-                "Call mt_handle_target_option before setting up \
-                 specs.",
+                "Call them around setting up specs.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::set_up_specs"),
+                "Keep the primary's option defaults away from a \
+                 selected secondary.",
             ),
         ],
     };
@@ -191,7 +245,13 @@ mt_handle_target_option (struct cl_decoded_option *options,
              tool searches look under the selected triple, and \
              cc1_spec gains -fmulti-target=<triple>, which %1 \
              carries into cc1 and cc1plus through both the compile \
-             and preprocess specs. The last --target= wins, as \
+             and preprocess specs — prepended after the specs are \
+             set up, so a specs file's own cc1 spec composes with \
+             the selection instead of replacing it. The primary's \
+             configured option defaults (OPTION_DEFAULT_SPECS) stay \
+             with the primary: another target's cc1 must not \
+             receive them, and a target's own defaults arrive with \
+             its captured specs. The last --target= wins, as \
              repeated options conventionally do. A single-target \
              driver is unchanged and keeps rejecting the option."
                 .to_string(),
