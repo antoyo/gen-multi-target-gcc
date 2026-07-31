@@ -2925,6 +2925,34 @@ fn options_pad_commit() -> CommitPlan {
         ),
     };
 
+    let add_options_h_extra = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p07c17-options-h-extra",
+            concat!(
+                "# Extra include files that are defined by \
+                 HeaderInclude directives in\n",
+                "# the .opt files\n",
+                "OPTIONS_H_EXTRA =\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "# Extra include files that are defined by \
+                 HeaderInclude directives in\n",
+                "# the .opt files\n",
+                "OPTIONS_H_EXTRA =\n",
+                "ifneq ($(multi_target_tags),)\n",
+                "# A multi-target options.h reads the option-state \
+                 padding header;\n",
+                "# every options.h consumer must wait for it.\n",
+                "OPTIONS_H_EXTRA += mt-options-pad.h\n",
+                "endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let add_generated_files = Edit::Anchored {
         file: "gcc/Makefile.in".into(),
         anchor: Anchor::once(
@@ -2960,6 +2988,7 @@ fn options_pad_commit() -> CommitPlan {
             context_prerequisites,
             target_code_prerequisites,
             add_optsize_rules,
+            add_options_h_extra,
             add_generated_files,
         ],
         log: vec![
