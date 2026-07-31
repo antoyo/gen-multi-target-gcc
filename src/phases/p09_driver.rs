@@ -174,25 +174,25 @@ mt_route_target_to_cc1 (void)
         anchor: Anchor::once(
             "p09c1-option-defaults",
             concat!(
-                "  /* Process any configure-time defaults specified                  for the command line\n",
+                "  /* Process any configure-time defaults specified for the command line\n",
                 "     options, via OPTION_DEFAULT_SPECS.  */\n",
-                "  for (i = 0; i < ARRAY_SIZE                  (option_default_specs); i++)\n",
+                "  for (i = 0; i < ARRAY_SIZE (option_default_specs); i++)\n",
                 "    do_option_spec (option_default_specs[i].name,\n",
                 "\t\t    option_default_specs[i].spec);\n",
             ),
         ),
         operation: Operation::Replace(
             concat!(
-                "  /* Process any configure-time defaults specified                  for the command line\n",
+                "  /* Process any configure-time defaults specified for the command line\n",
                 "     options, via OPTION_DEFAULT_SPECS.  */\n",
-                "#if ENABLE_MULTI_TARGET                  && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
-                "  /* The primary's configured option defaults must                  not reach another\n",
-                "     target's cc1; a target's own defaults arrive                  with its captured\n",
+                "#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  /* The primary's configured option defaults must not reach another\n",
+                "     target's cc1; a target's own defaults arrive with its captured\n",
                 "     specs.  */\n",
                 "  if (mt_selected_target == NULL\n",
-                "      || strcmp (mt_selected_target,                  DEFAULT_TARGET_MACHINE) == 0)\n",
+                "      || strcmp (mt_selected_target, DEFAULT_TARGET_MACHINE) == 0)\n",
                 "#endif\n",
-                "    for (i = 0; i < ARRAY_SIZE                  (option_default_specs); i++)\n",
+                "    for (i = 0; i < ARRAY_SIZE (option_default_specs); i++)\n",
                 "      do_option_spec (option_default_specs[i].name,\n",
                 "\t\t      option_default_specs[i].spec);\n",
             )
