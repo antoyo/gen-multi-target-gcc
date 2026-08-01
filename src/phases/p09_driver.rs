@@ -25,6 +25,7 @@ impl Phase for Driver {
             target_option_commit(),
             print_multi_targets_commit(),
             driver_specs_commit(),
+            foreign_option_text_commit(),
         ])
     }
 }
@@ -764,6 +765,312 @@ mt_install_driver_specs (void)
              function error; carrying the functions needs the \
              target's common code in the driver and stays a \
              follow-up. A single-target driver is unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 4: foreign option text routing. The driver's option tables
+/// are the primary's, so another target's options — a user's
+/// -mbig-endian for aarch64, or the -mabi=lp64 a captured self spec
+/// injects — cannot be validated in the driver at all. Under a
+/// secondary selection, -m switches route through as text and the
+/// selected target's cc1 judges them; with that in place, the
+/// selection's captured DRIVER_SELF_SPECS run where the primary's
+/// macro entries sit.
+fn foreign_option_text_commit() -> CommitPlan {
+    // do_self_spec sits far above the capture machinery in gcc.cc;
+    // the selection pointer moves up to the file's forward
+    // declarations (an incomplete type suffices for the pointer),
+    // and the old declaration site gains mt_primary_self_specs.
+    let forward_declaration = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c4-forward-declaration",
+            concat!(
+                "static void do_option_spec (const char *, \
+                 const char *);\n",
+                "static void do_self_spec (const char *);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "static void do_option_spec (const char *, \
+                 const char *);\n",
+                "static void do_self_spec (const char *);\n",
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "/* The selected secondary's driver spec capture, or \
+                 null when the\n",
+                "   primary runs; the type lives with the capture \
+                 registry below.  */\n",
+                "struct mt_driver_specs;\n",
+                "static const struct mt_driver_specs \
+                 *mt_selected_capture;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let primary_self_specs = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c4-primary-self-specs",
+            concat!(
+                "/* The selected secondary's capture, or null when \
+                 the primary\n",
+                "   runs.  */\n",
+                "static const struct mt_driver_specs \
+                 *mt_selected_capture;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* The primary's own DRIVER_SELF_SPECS entries; \
+                 they occupy fixed\n",
+                "   positions in driver_self_specs, where a selected \
+                 secondary's\n",
+                "   captured entries run instead.  */\n",
+                "static const char *const mt_primary_self_specs[]\n",
+                "  = { DRIVER_SELF_SPECS };\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let route_unrecognized = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c4-route-unrecognized",
+            concat!(
+                "void\n",
+                "driver::handle_unrecognized_options ()\n",
+                "{\n",
+                "  for (size_t i = 0; (int) i < n_switches; i++)\n",
+                "    if (! switches[i].validated)\n",
+                "      {\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"void
+driver::handle_unrecognized_options ()
+{
+  for (size_t i = 0; (int) i < n_switches; i++)
+    if (! switches[i].validated)
+      {
+#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+	/* Under a secondary selection the driver only routes target
+	   option text: a switch starting with -m is outside its own
+	   — the primary's — tables, reaches cc1 through the m-star
+	   group in every compile spec, and is judged there against
+	   the selected target's tables.  */
+	if (mt_selected_capture != NULL && switches[i].part1[0] == 'm')
+	  {
+	    switches[i].validated = true;
+	    continue;
+	  }
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
+    let route_self_spec_output = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c4-route-self-spec",
+            concat!(
+                "\t    default:\n",
+                "\t      read_cmdline_option (&global_options, \
+                 &global_options_set,\n",
+                "\t\t\t\t   decoded_options + j, UNKNOWN_LOCATION,\n",
+                "\t\t\t\t   CL_DRIVER, &handlers, global_dc);\n",
+                "\t      break;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"	    default:
+#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+	      /* Under a secondary selection, a self spec's -m output
+		 is saved as switch text, the way an unknown option
+		 would be: the primary's handlers cannot judge
+		 another target's options.  */
+	      if (mt_selected_capture != NULL
+		  && decoded_options[j].orig_option_with_args_text
+		     != NULL
+		  && decoded_options[j].orig_option_with_args_text[0]
+		     == '-'
+		  && decoded_options[j].orig_option_with_args_text[1]
+		     == 'm')
+		{
+		  save_switch
+		    (decoded_options[j].orig_option_with_args_text,
+		     0, NULL, true, false);
+		  break;
+		}
+#endif
+	      read_cmdline_option (&global_options, &global_options_set,
+				   decoded_options + j, UNKNOWN_LOCATION,
+				   CL_DRIVER, &handlers, global_dc);
+	      break;
+"##
+            .to_string(),
+        ),
+    };
+
+    let run_captured_self_specs = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c4-run-self-specs",
+            concat!(
+                "  /* Process DRIVER_SELF_SPECS, adding any new \
+                 options to the end\n",
+                "     of the command line.  */\n",
+                "\n",
+                "  for (i = 0; i < ARRAY_SIZE (driver_self_specs); \
+                 i++)\n",
+                "    do_self_spec (driver_self_specs[i]);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"  /* Process DRIVER_SELF_SPECS, adding any new options to the end
+     of the command line.  */
+
+  for (i = 0; i < ARRAY_SIZE (driver_self_specs); i++)
+#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+    /* The DRIVER_SELF_SPECS entries occupy the ARRAY_SIZE
+       (mt_primary_self_specs) positions starting at 1; a selected
+       secondary's captured self specs run in their place, once,
+       while the generic entries around them keep running.  */
+    if (mt_selected_capture != NULL
+	&& i >= 1 && i < 1 + ARRAY_SIZE (mt_primary_self_specs))
+      {
+	if (i == 1)
+	  for (size_t entry = 0;
+	       entry < mt_selected_capture->num_self_specs; entry++)
+	    do_self_spec (mt_selected_capture->self_specs[entry]);
+      }
+    else
+      do_self_spec (driver_self_specs[i]);
+#else
+    do_self_spec (driver_self_specs[i]);
+#endif
+"##
+            .to_string(),
+        ),
+    };
+
+    let header_comment = Edit::Anchored {
+        file: "gcc/mt-driver-specs.h".into(),
+        anchor: Anchor::once(
+            "p09c4-header-comment",
+            concat!(
+                "  /* The target's DRIVER_SELF_SPECS entries.  They \
+                 normalize the\n",
+                "     command line — forcing default endianness or \
+                 ABI options onto\n",
+                "     it — and wait for the driver to learn to carry \
+                 a foreign\n",
+                "     target's option text undecoded.  */\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  /* The target's DRIVER_SELF_SPECS entries.  They \
+                 normalize the\n",
+                "     command line — forcing default endianness or \
+                 ABI options onto\n",
+                "     it — and run in place of the primary's own \
+                 entries.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            forward_declaration,
+            primary_self_specs,
+            route_unrecognized,
+            route_self_spec_output,
+            run_captured_self_specs,
+            header_comment,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_selected_capture"),
+                "Move up to the forward declarations.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_primary_self_specs"),
+                "New.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::handle_unrecognized_options"),
+                "Route -m switches through under a secondary \
+                 selection.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("do_self_spec"),
+                "Save a self spec's -m output as switch text under \
+                 a secondary selection.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::set_up_specs"),
+                "Run the selection's captured self specs in place \
+                 of the primary's.",
+            ),
+            LogEntry::new(
+                "gcc/mt-driver-specs.h",
+                Some("mt_driver_specs"),
+                "Update the self_specs comment.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p09-driver/4-foreign-option-text".into(),
+        title: "Driver: route foreign option text to the selected \
+                target"
+            .into(),
+        body: vec![
+            "Under a secondary selection the driver now routes \
+             target option text instead of judging it. Its option \
+             tables are the primary's, so another target's options \
+             — a user's -mbig-endian for aarch64, or the -mabi=lp64 \
+             a captured self spec injects — cannot be validated in \
+             the driver at all: validate_switches never validates \
+             unknown switches from built-in specs, and a known name \
+             can carry a foreign value space (x86's -mabi=ms/sysv \
+             meets aarch64's -mabi=lp64). A -m switch therefore \
+             passes through unrejected: every compile spec hands \
+             %{m*} to cc1 and cc1plus, so the selected target's own \
+             tables accept or reject it with the right diagnostic — \
+             teaching the driver every target's tables would buy \
+             nothing the compiler proper does not already do. Self \
+             spec output takes the same route, saved directly as \
+             switch text the way an unknown option would be. With \
+             that in place, the selection's captured \
+             DRIVER_SELF_SPECS run where the primary's macro \
+             entries sit in driver_self_specs — aarch64 forces its \
+             default endianness and ABI onto the command line so \
+             its other specs stay simple — while the generic \
+             entries around them (fdump-final-insns, configure \
+             --with-specs, the -pthread implications) keep running. \
+             A foreign -m option that reaches no compile job — a \
+             link-only invocation — is now diagnosed by the tool \
+             that would consume it rather than the driver. The \
+             primary's own invocations, with or without --target=, \
+             are unchanged, as is a single-target driver."
                 .to_string(),
         ],
         transforms: vec![transform],
