@@ -1,0 +1,13 @@
+	{ echo "# Finished at the end of configure."
+	  echo "mt_tm_include_list='$mt_include_list'"
+	  echo "mt_tm_p_include_list='$mt_p_include_list'"
+	  echo "mt_tm_defines_final='$mt_tm_defines'"
+	  echo "mt_target_cpu_default_final='$mt_target_cpu_default'"
+	} >> mt-config-$mt_tag.sh )
+    fi
+    # The per-target assembler override --with-mt-as-<tag>= lands in
+    # the selected target's driver spec capture.
+    eval mt_with_as=\$with_mt_as_$mt_tag
+    echo "mt_configured_as='$mt_with_as'" >> mt-config-$mt_tag.sh
+  done
+fi

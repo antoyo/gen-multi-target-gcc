@@ -20,12 +20,13 @@ impl Phase for Driver {
         "Driver dispatch"
     }
 
-    fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
+    fn plan(&self, config: &Config) -> Result<Vec<CommitPlan>> {
         Ok(vec![
             target_option_commit(),
             print_multi_targets_commit(),
             driver_specs_commit(),
             foreign_option_text_commit(),
+            cross_tool_commit(config),
         ])
     }
 }
@@ -1076,5 +1077,333 @@ driver::handle_unrecognized_options ()
         transforms: vec![transform],
         changes_artifacts: vec![],
         style_allowances: vec![],
+    }
+}
+
+/// Commit 5: cross tool lookup. Most of the assembler search followed
+/// the selection since --target= landed (tool directory and prefixed
+/// program names build on spec_machine); this commit covers the rest:
+/// a --with-mt-as-<tag>= configure override, the <triple>-as PATH
+/// fallback, skipping the primary's --with-as default, and a clear
+/// error instead of silently running the host assembler. -S needs no
+/// assembler; -### keeps printing the bare name.
+fn cross_tool_commit(config: &Config) -> CommitPlan {
+    let configure_override = Edit::Anchored {
+        file: "gcc/configure.ac".into(),
+        anchor: Anchor::once(
+            "p09c5-configure-override",
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p09-configure-finish-anchor.txt"
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p09-configure-finish-new.txt"
+            )
+            .to_string(),
+        ),
+    };
+
+    let regenerate_configure = Edit::Command {
+        working_directory: "gcc".into(),
+        program: config.autoconf269.clone(),
+        arguments: vec![],
+    };
+
+    let makefile_define = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p09c5-makefile-define",
+            concat!(
+                "\t  -DMT_DRIVER_SPECS_SYMBOL=mt_driver_specs_$* \
+                 \\\n",
+                "\t  -DMT_BACKEND_TRIPLE=\"\\\"$$mt_triple\\\"\" \
+                 \\\n",
+                "\t  -o $@ $<\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "\t  -DMT_DRIVER_SPECS_SYMBOL=mt_driver_specs_$* \
+                 \\\n",
+                "\t  -DMT_BACKEND_TRIPLE=\"\\\"$$mt_triple\\\"\" \
+                 \\\n",
+                "\t  $${mt_configured_as:+\
+-DMT_CONFIGURED_ASSEMBLER=\"\\\"$$mt_configured_as\\\"\"} \\\n",
+                "\t  -o $@ $<\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let struct_field = Edit::Anchored {
+        file: "gcc/mt-driver-specs.h".into(),
+        anchor: Anchor::once(
+            "p09c5-struct-field",
+            concat!(
+                "  const char *const *self_specs;\n",
+                "  size_t num_self_specs;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  const char *const *self_specs;\n",
+                "  size_t num_self_specs;\n",
+                "\n",
+                "  /* The assembler configure named for the target \
+                 with\n",
+                "     --with-mt-as-<tag>=, or null.  */\n",
+                "  const char *configured_assembler;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_fallback = Edit::Anchored {
+        file: "gcc/driver-specs.cc".into(),
+        anchor: Anchor::once(
+            "p09c5-capture-fallback",
+            concat!(
+                "#ifndef OPTION_DEFAULT_SPECS\n",
+                "#define OPTION_DEFAULT_SPECS { \"\", \"\" }\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#ifndef OPTION_DEFAULT_SPECS\n",
+                "#define OPTION_DEFAULT_SPECS { \"\", \"\" }\n",
+                "#endif\n",
+                "\n",
+                "/* The build passes the override from \
+                 --with-mt-as-<tag>= when\n",
+                "   configure recorded one.  */\n",
+                "#ifndef MT_CONFIGURED_ASSEMBLER\n",
+                "#define MT_CONFIGURED_ASSEMBLER NULL\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let capture_initializer = Edit::Anchored {
+        file: "gcc/driver-specs.cc".into(),
+        anchor: Anchor::once(
+            "p09c5-capture-initializer",
+            concat!(
+                "  mt_captured_self_specs,\n",
+                "  ARRAY_SIZE (mt_captured_self_specs),\n",
+                "  mt_captured_option_defaults,\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_captured_self_specs,\n",
+                "  ARRAY_SIZE (mt_captured_self_specs),\n",
+                "  MT_CONFIGURED_ASSEMBLER,\n",
+                "  mt_captured_option_defaults,\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    // The fence in execute and the override check dereference the
+    // capture, so the forward declaration becomes the real type.
+    let complete_type = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c5-complete-type",
+            concat!(
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "/* The selected secondary's driver spec capture, or \
+                 null when the\n",
+                "   primary runs; the type lives with the capture \
+                 registry below.  */\n",
+                "struct mt_driver_specs;\n",
+                "static const struct mt_driver_specs \
+                 *mt_selected_capture;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "#include \"mt-driver-specs.h\"\n",
+                "\n",
+                "/* The selected secondary's driver spec capture, or \
+                 null when the\n",
+                "   primary runs.  */\n",
+                "static const struct mt_driver_specs \
+                 *mt_selected_capture;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let program_search = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c5-program-search",
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p09-find-a-program-anchor.txt"
+            ),
+        ),
+        operation: Operation::Replace(
+            include_str!(
+                "../../templates/gcc/snippets/\
+                 p09-find-a-program-new.cc"
+            )
+            .to_string(),
+        ),
+    };
+
+    let assembler_fence = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c5-assembler-fence",
+            concat!(
+                "#endif /* DEBUG */\n",
+                "    }\n",
+                "\n",
+                "#ifdef ENABLE_VALGRIND_CHECKING\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"#endif /* DEBUG */
+    }
+
+#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+  /* A selected secondary must never fall back to the host's
+     assembler: silently running the wrong architecture's tool is
+     worse than an error.  An unresolved program still carries its
+     bare spec name.  */
+  if (mt_selected_capture != NULL)
+    for (i = 0; i < n_commands; i++)
+      if (strcmp (commands[i].argv[0], "as") == 0)
+	fatal_error (input_location,
+		     "assembler for %qs was not found; install"
+		     " %<%sas%> or configure with %<--with-mt-as-%>",
+		     mt_selected_capture->triple,
+		     just_machine_prefix);
+#endif
+
+#ifdef ENABLE_VALGRIND_CHECKING
+"##
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            configure_override,
+            regenerate_configure,
+            makefile_define,
+            struct_field,
+            capture_fallback,
+            capture_initializer,
+            complete_type,
+            program_search,
+            assembler_fence,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/configure.ac",
+                None,
+                "Record each target's --with-mt-as override in its \
+                 mt-config file.",
+            ),
+            crate::changelog::regenerate_entry("gcc/configure"),
+            LogEntry::new(
+                "gcc/Makefile.in",
+                Some("mt-%/driver-specs.o"),
+                "Pass the configured assembler.",
+            ),
+            LogEntry::new(
+                "gcc/mt-driver-specs.h",
+                Some("mt_driver_specs"),
+                "Add configured_assembler.",
+            ),
+            LogEntry::new(
+                "gcc/driver-specs.cc",
+                None,
+                "Capture it.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_selected_capture"),
+                "Complete the type at the declaration.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("find_a_program_1"),
+                "Split out of find_a_program.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("mt_find_prefixed_on_path"),
+                "New.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("find_a_program"),
+                "For a selected secondary, honor the configured \
+                 assembler, skip the primary's tool defaults and \
+                 fall back to the prefixed name on PATH.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("execute"),
+                "Refuse the host assembler for a selected \
+                 secondary.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p09-driver/5-cross-tools".into(),
+        title: "Driver: locate a selected secondary's cross tools"
+            .into(),
+        body: vec![
+            "A selected secondary now finds its assembler the way a \
+             dedicated cross driver would. Most of the search has \
+             followed the selection since the driver learned \
+             --target=: the tool directory ($exec_prefix/<triple>/\
+             bin) and the machine-prefixed program names both build \
+             on spec_machine. This commit covers everything around \
+             that search. The primary's configure-time tool \
+             defaults (--with-as) name the primary's assembler and \
+             no longer apply under a secondary selection; a \
+             per-target --with-mt-as-<tag>= configure override, \
+             recorded in the target's mt-config file and baked into \
+             its driver spec capture, is honored first; and when \
+             the regular search finds nothing, the driver looks for \
+             the prefixed <triple>-as on PATH — the conventional \
+             name installed cross binutils carry. When all of that \
+             fails and the assembler is actually about to run, the \
+             driver stops with a clear error naming the prefixed \
+             tool and the configure override, instead of silently \
+             handing another architecture's assembly to the host's \
+             as. Compiling to -S continues to need no assembler at \
+             all, -### keeps printing the unresolved name the way \
+             every driver does, and -print-prog-name=as answers \
+             through the same resolution, so it reports exactly \
+             what would run. The primary's own lookups, with or \
+             without --target=, are unchanged."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        // The split moves two upstream comments whose single space
+        // before the closing marker trips the checker on the diff's
+        // added lines.
+        style_allowances: vec![
+            "dot, space, space, end of comment",
+        ],
     }
 }

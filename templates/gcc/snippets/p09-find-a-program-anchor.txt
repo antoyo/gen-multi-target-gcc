@@ -1,0 +1,88 @@
+/* Specialization of find_a_file for programs that also takes into account
+   configure-specified default programs. */
+
+static char*
+find_a_program (const char *name)
+{
+  /* Do not search if default matches query. */
+
+#ifdef DEFAULT_ASSEMBLER
+  if (! strcmp (name, "as") && access (DEFAULT_ASSEMBLER, X_OK) == 0)
+    return xstrdup (DEFAULT_ASSEMBLER);
+#endif
+
+#ifdef DEFAULT_LINKER
+  if (! strcmp (name, "ld") && access (DEFAULT_LINKER, X_OK) == 0)
+    return xstrdup (DEFAULT_LINKER);
+#endif
+
+#ifdef DEFAULT_DSYMUTIL
+  if (! strcmp (name, "dsymutil") && access (DEFAULT_DSYMUTIL, X_OK) == 0)
+    return xstrdup (DEFAULT_DSYMUTIL);
+#endif
+
+#ifdef DEFAULT_WINDRES
+  if (! strcmp (name, "windres") && access (DEFAULT_WINDRES, X_OK) == 0)
+    return xstrdup (DEFAULT_WINDRES);
+#endif
+
+  /* Find the filename in question (special case for absolute paths).  */
+
+  if (IS_ABSOLUTE_PATH (name))
+    {
+      if (access (name, X_OK) == 0)
+	return xstrdup (name);
+
+      return NULL;
+    }
+
+  const char *suffix = HOST_EXECUTABLE_SUFFIX;
+  const int name_len = strlen (name);
+  const int prefix_len = strlen (just_machine_prefix);
+  const int suffix_len = strlen (suffix);
+
+  /* Callback appends the file name to the directory path.  If the
+     resulting file exists in the right mode, return the full pathname
+     to the file.  */
+  return for_each_path (&exec_prefixes, false,
+			prefix_len + name_len + suffix_len,
+			[=](char *path, bool machine_specific) -> char*
+    {
+      size_t path_len = strlen (path);
+
+      auto search = [=](size_t len) -> char*
+	{
+	  memcpy (path + len, name, name_len + 1);
+	  len += name_len;
+
+	  /* Some systems have a suffix for executable files.
+	     So try appending that first.  */
+	  if (suffix_len)
+	    {
+	      memcpy (path + len, suffix, suffix_len + 1);
+	      if (access_check (path, X_OK) == 0)
+		return path;
+	    }
+
+	  path[len] = '\0';
+	  if (access_check (path, X_OK) == 0)
+	    return path;
+
+	  return NULL;
+	};
+
+      /* Additionally search for $target-prog in machine-agnostic dirs,
+	 as an additional way to disambiguate targets. Do not do this in
+	 machine-specific dirs because so further disambiguation is
+	 needed. */
+      if (!machine_specific)
+	{
+	  memcpy (path + path_len, just_machine_prefix, prefix_len);
+	  auto ret = search(path_len + prefix_len);
+	  if (ret)
+	    return ret;
+	}
+
+      return search(path_len);
+    });
+}
