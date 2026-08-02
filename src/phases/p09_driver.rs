@@ -27,6 +27,7 @@ impl Phase for Driver {
             driver_specs_commit(),
             foreign_option_text_commit(),
             cross_tool_commit(config),
+            testsuite_commit(),
         ])
     }
 }
@@ -77,10 +78,10 @@ fn target_option_commit() -> CommitPlan {
 /* The target selected with --target=, or null for the primary.  */
 static const char *mt_selected_target;
 
-/* Consume any --target= among OPTIONS, validate the selection
-   against the targets this compiler is configured for, point the
-   machine name at it and route the choice to cc1.  The last
-   selection wins, as repeated options conventionally do.  */
+/* Consume any --target= among OPTIONS and point the machine name
+   at the selection.  The last selection wins, as repeated options
+   conventionally do.  Validation waits until the driver's own
+   diagnostics are configured.  */
 
 static void
 mt_handle_target_option (struct cl_decoded_option *options,
@@ -101,6 +102,18 @@ mt_handle_target_option (struct cl_decoded_option *options,
     }
   *count = out;
 
+  if (mt_selected_target != NULL)
+    spec_machine = mt_selected_target;
+}
+
+/* Diagnose an unknown --target= selection.  This runs right after
+   the specs are set up — after process_command has configured the
+   driver's own diagnostics, so the error obeys the diagnostic
+   options — and before the selection is used any further.  */
+
+static void
+mt_validate_target_selection (void)
+{
   if (mt_selected_target == NULL)
     return;
 
@@ -122,8 +135,6 @@ mt_handle_target_option (struct cl_decoded_option *options,
 		 "unknown target %qs; this compiler supports %s %s",
 		 mt_selected_target, DEFAULT_TARGET_MACHINE,
 		 MT_SECONDARY_TARGET_TRIPLES);
-
-  spec_machine = mt_selected_target;
 }
 
 /* Route the --target= selection to cc1 by prepending
@@ -168,6 +179,7 @@ mt_route_target_to_cc1 (void)
                 "  set_up_specs ();\n",
                 "#if ENABLE_MULTI_TARGET \
                  && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  mt_validate_target_selection ();\n",
                 "  mt_route_target_to_cc1 ();\n",
                 "#endif\n",
             )
@@ -219,6 +231,7 @@ mt_route_target_to_cc1 (void)
             LogEntry::new(
                 "gcc/gcc.cc",
                 Some("mt_selected_target, mt_handle_target_option, \
+                      mt_validate_target_selection, \
                       mt_route_target_to_cc1"),
                 "New.",
             ),
@@ -246,7 +259,10 @@ mt_route_target_to_cc1 (void)
              removal of the long-obsolete -b. The selection is \
              consumed before spec processing: it is validated \
              against the configured targets — an unknown triple's \
-             error lists them — the machine name follows it, so \
+             error lists them, and it is issued only after the \
+             driver's own diagnostics are configured, so it obeys \
+             the diagnostic options — the machine name follows it, \
+             so \
              -dumpmachine answers the selection and the prefixed \
              tool searches look under the selected triple, and \
              cc1_spec gains -fmulti-target=<triple>, which %1 \
@@ -583,27 +599,28 @@ mt_install_driver_specs (void)
         anchor: Anchor::once(
             "p09c3-resolve-capture",
             concat!(
-                "  spec_machine = mt_selected_target;\n",
+                "  if (mt_selected_target != NULL)\n",
+                "    spec_machine = mt_selected_target;\n",
                 "}\n",
             ),
         ),
         operation: Operation::Replace(
-            r##"  spec_machine = mt_selected_target;
+            r##"  if (mt_selected_target == NULL)
+    return;
 
+  spec_machine = mt_selected_target;
+
+  /* Resolve the selection's capture; an unknown triple leaves it
+     null, for the validation after set_up_specs to diagnose.  */
   if (strcmp (mt_selected_target, DEFAULT_TARGET_MACHINE) != 0)
-    {
-      for (size_t index = 0;
-	   index < ARRAY_SIZE (mt_driver_specs_registry); index++)
-	if (strcmp (mt_driver_specs_registry[index]->triple,
-		    mt_selected_target) == 0)
-	  {
-	    mt_selected_capture = mt_driver_specs_registry[index];
-	    break;
-	  }
-      /* The validation above walked the same target set.  */
-      if (mt_selected_capture == NULL)
-	gcc_unreachable ();
-    }
+    for (size_t index = 0;
+	 index < ARRAY_SIZE (mt_driver_specs_registry); index++)
+      if (strcmp (mt_driver_specs_registry[index]->triple,
+		  mt_selected_target) == 0)
+	{
+	  mt_selected_capture = mt_driver_specs_registry[index];
+	  break;
+	}
 }
 "##
             .to_string(),
@@ -1405,5 +1422,169 @@ fn cross_tool_commit(config: &Config) -> CommitPlan {
         style_allowances: vec![
             "dot, space, space, end of comment",
         ],
+    }
+}
+
+/// Commit 6: the dejagnu harness. New effective targets keyed on
+/// -print-multi-targets (multi_target, per-tag variants, assembler
+/// usability probes) and a gcc.dg/multi-target/ directory whose
+/// driver runs generic tests plainly and each enabled target's
+/// mt-<tag>-*.c tests under --target=<triple>.
+fn testsuite_commit() -> CommitPlan {
+    let effective_targets = Edit::Anchored {
+        file: "gcc/testsuite/lib/target-supports.exp".into(),
+        anchor: Anchor::once(
+            "p09c6-target-supports",
+            concat!(
+                "# Return 1 if GCC was configured with $pattern.\n",
+                "proc check_configured_with { pattern } {\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            include_str!(
+                "../../templates/gcc/testsuite/\
+                 target-supports-multi-target.exp"
+            )
+            .to_string(),
+        ),
+    };
+
+    let test_files = [
+        "multi-target.exp",
+        "unknown-target-1.c",
+        "default-unchanged-1.c",
+        "mt-m68k-select-1.c",
+        "mt-aarch64-select-1.c",
+        "mt-m68k-xf-format-1.c",
+        "mt-x86_64-xf-format-1.c",
+        "mt-m68k-size-type-1.c",
+        "mt-m68k-march-reject-1.c",
+        "mt-m68k-foreign-option-1.c",
+        "mt-m68k-driver-as-1.c",
+        "mt-m68k-driver-as-missing-1.c",
+    ];
+    let template_contents: [&str; 12] = [
+        include_str!(
+            "../../templates/gcc/testsuite/multi-target.exp"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/unknown-target-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/default-unchanged-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-m68k-select-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-aarch64-select-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-m68k-xf-format-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-x86_64-xf-format-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-m68k-size-type-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-m68k-march-reject-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/\
+             mt-m68k-foreign-option-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/mt-m68k-driver-as-1.c"
+        ),
+        include_str!(
+            "../../templates/gcc/testsuite/\
+             mt-m68k-driver-as-missing-1.c"
+        ),
+    ];
+
+    let mut edits = vec![effective_targets];
+    for (name, contents) in
+        test_files.iter().zip(template_contents.iter())
+    {
+        edits.push(Edit::NewFile {
+            path: format!("gcc/testsuite/gcc.dg/multi-target/{name}")
+                .into(),
+            contents: contents.to_string(),
+        });
+    }
+
+    let mut log = vec![LogEntry::new(
+        "gcc/testsuite/lib/target-supports.exp",
+        Some("multi_target_list, multi_target_triple, \
+              check_effective_target_multi_target, \
+              check_effective_target_multi_target_x86_64, \
+              check_effective_target_multi_target_aarch64, \
+              check_effective_target_multi_target_m68k, \
+              multi_target_can_assemble, \
+              check_effective_target_multi_target_as_aarch64, \
+              check_effective_target_multi_target_as_m68k, \
+              multi_target_as_unresolved, \
+              check_effective_target_multi_target_as_unresolved_m68k"),
+        "New.",
+    )];
+    log.push(LogEntry::new(
+        "gcc/testsuite/gcc.dg/multi-target/multi-target.exp",
+        None,
+        "New test driver.",
+    ));
+    for name in &test_files[1..] {
+        log.push(LogEntry::new(
+            format!("gcc/testsuite/gcc.dg/multi-target/{name}"),
+            None,
+            "New test.",
+        ));
+    }
+
+    let transform = Transform { edits, log };
+
+    CommitPlan {
+        slug: "p09-driver/6-testsuite".into(),
+        title: "testsuite: exercise the multi-target driver".into(),
+        body: vec![
+            "The multi-target surface gets its dejagnu harness. New \
+             effective targets in target-supports.exp key on the \
+             driver's own introspection: multi_target_list caches \
+             -print-multi-targets, multi_target answers for any \
+             multi-target compiler, per-tag checks \
+             (multi_target_m68k and friends) report whether a \
+             target is built in, multi_target_as_<tag> probes \
+             whether the selection can actually assemble — the \
+             resolved tool accepting real output, whatever resolved \
+             it — and multi_target_as_unresolved_<tag> reports the \
+             driver finding no assembler at all, the precondition \
+             of the missing-tool error. gcc.dg/multi-target/ runs \
+             generic tests plainly — the unknown-triple error \
+             listing every built-in target, and a default \
+             compilation the .exp additionally byte-compares \
+             against an explicit selection of the primary — and \
+             each enabled target's mt-<tag>-*.c tests under \
+             --target=<triple>: code-generation selection \
+             (scan-assembler on target instructions), the m68k \
+             motorola long double against the primary's padded \
+             intel format (the mode-collision regression), the \
+             selection's own size type, per-target rejection of \
+             foreign -march= values and unknown -m options, and \
+             assembling through the cross assembler with the \
+             missing-assembler error covered by its unresolved \
+             precondition. The .exp also checks -print-multi-\
+             targets leads with the primary and scans -### for \
+             spec-capture routing (m68k --pcrel under -fPIC, \
+             aarch64 -EB under -mbig-endian). A single-target \
+             compiler skips the directory: the option probe leaves \
+             the target list empty.",
+        ]
+        .into_iter()
+        .map(|paragraph| paragraph.to_string())
+        .collect(),
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
     }
 }
