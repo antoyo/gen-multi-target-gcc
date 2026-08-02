@@ -25,6 +25,7 @@ impl Phase for Jit {
         Ok(vec![
             set_target_commit(),
             target_switching_commit(),
+            jit_tests_commit(),
         ])
     }
 }
@@ -794,6 +795,185 @@ fn target_switching_commit() -> CommitPlan {
              already switched would read as \"keep the previous \
              target\" — an unselected compilation must mean the \
              primary, so the scan now activates it explicitly.",
+        ]
+        .into_iter()
+        .map(|paragraph| paragraph.to_string())
+        .collect(),
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 3: the jit.dg tests. jit.exp exposes a multi-target
+/// compiler's secondary targets to the tests through the
+/// environment (from -print-multi-targets); the two-contexts test
+/// runs the A->B->A byte-compare, and the error test checks the
+/// unknown-triple rejection under any build.
+fn jit_tests_commit() -> CommitPlan {
+    let exp_environment = Edit::Anchored {
+        file: "gcc/testsuite/jit.dg/jit.exp".into(),
+        anchor: Anchor::once(
+            "p11c3-exp-environment",
+            concat!(
+                "global GCC_UNDER_TEST\n",
+                "if ![info exists GCC_UNDER_TEST] {\n",
+                "    set GCC_UNDER_TEST \"[find_gcc]\"\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "global GCC_UNDER_TEST\n",
+                "if ![info exists GCC_UNDER_TEST] {\n",
+                "    set GCC_UNDER_TEST \"[find_gcc]\"\n",
+                "}\n",
+                "\n",
+                "# Expose a multi-target compiler's secondary \
+                 targets to the tests;\n",
+                "# the multi-target testcases skip themselves when \
+                 the list is empty.\n",
+                "set mt_result [remote_exec host \
+                 \"$GCC_UNDER_TEST -print-multi-targets\"]\n",
+                "set env(JIT_MULTI_TARGET_SECONDARIES) \"\"\n",
+                "if { [lindex $mt_result 0] == 0 } {\n",
+                "    set mt_list {}\n",
+                "    foreach mt_line [split [lindex $mt_result 1] \
+                 \"\\n\"] {\n",
+                "\tset mt_line [string trim $mt_line]\n",
+                "\tif { [regexp \
+                 {^[A-Za-z0-9_]+(-[-A-Za-z0-9_.]+)+$} $mt_line] } \
+                 {\n",
+                "\t    lappend mt_list $mt_line\n",
+                "\t}\n",
+                "    }\n",
+                "    if { [llength $mt_list] >= 2 } {\n",
+                "\tset env(JIT_MULTI_TARGET_SECONDARIES) \\\n",
+                "\t    [join [lrange $mt_list 1 end] \" \"]\n",
+                "    }\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let two_contexts_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-two-contexts.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/\
+             test-multi-target-two-contexts.c"
+        )
+        .to_string(),
+    };
+    let error_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-error.c".into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/test-multi-target-error.c"
+        )
+        .to_string(),
+    };
+
+    let exp_reproducers = Edit::Anchored {
+        file: "gcc/testsuite/jit.dg/jit.exp".into(),
+        anchor: Anchor::once(
+            "p11c3-exp-reproducers",
+            concat!(
+                "    # We expect most testcases to generate a \
+                 reproducer.\n",
+                "    # The exceptions are the tutorials (which \
+                 don't have a \"test-\"\n",
+                "    # prefix), and test-threads.c and \
+                 test-benchmark.c (which are each\n",
+                "    # unique).\n",
+                "    verbose \
+                 \"is_testcase_meant_to_generate_a_reproducer: \
+                 $name\"\n",
+                "    if { [string match \"*test-*\" $name] } {\n",
+                "\tif { [string match \"*test-threads.c\" $name] \
+                 } {\n",
+                "\t    return 0\n",
+                "\t}\n",
+                "\tif { [string match \"*test-benchmark.c\" \
+                 $name] } {\n",
+                "\t    return 0\n",
+                "\t}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    # We expect most testcases to generate a \
+                 reproducer.\n",
+                "    # The exceptions are the tutorials (which \
+                 don't have a \"test-\"\n",
+                "    # prefix), test-threads.c and test-benchmark.c \
+                 (which are each\n",
+                "    # unique), and the multi-target tests (which \
+                 drive their own\n",
+                "    # contexts).\n",
+                "    verbose \
+                 \"is_testcase_meant_to_generate_a_reproducer: \
+                 $name\"\n",
+                "    if { [string match \"*test-*\" $name] } {\n",
+                "\tif { [string match \"*test-threads.c\" $name] \
+                 } {\n",
+                "\t    return 0\n",
+                "\t}\n",
+                "\tif { [string match \"*test-benchmark.c\" \
+                 $name] } {\n",
+                "\t    return 0\n",
+                "\t}\n",
+                "\tif { [string match \"*test-multi-target-*.c\" \
+                 $name] } {\n",
+                "\t    return 0\n",
+                "\t}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![exp_environment, exp_reproducers,
+                    two_contexts_test, error_test],
+        log: vec![
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/jit.exp",
+                None,
+                "Expose the secondary targets to the tests.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/\
+                 test-multi-target-two-contexts.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/test-multi-target-error.c",
+                None,
+                "New test.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p11-jit/3-tests".into(),
+        title: "testsuite: exercise libgccjit target selection".into(),
+        body: vec![
+            "The jit.dg harness learns about multi-target \
+             compilers: jit.exp asks the driver under test for \
+             -print-multi-targets and hands the secondary triplets \
+             to the testcases through the environment, so the tests \
+             never hardcode a configuration and skip themselves as \
+             untested under a single-target build. The two-contexts \
+             test is the state-bleed catcher: one process compiles \
+             the same function for a secondary, for another target, \
+             and for the first secondary again, and the first and \
+             third outputs must be byte-identical — any state the \
+             middle activation leaks into the third shows up as a \
+             byte difference. The error test checks the \
+             unknown-triple rejection, which behaves identically \
+             under any build: a single-target compiler accepts \
+             exactly its own triple.",
         ]
         .into_iter()
         .map(|paragraph| paragraph.to_string())
