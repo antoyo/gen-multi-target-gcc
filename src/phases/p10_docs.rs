@@ -21,7 +21,10 @@ impl Phase for Documentation {
     }
 
     fn plan(&self, _config: &Config) -> Result<Vec<CommitPlan>> {
-        Ok(vec![user_documentation_commit()])
+        Ok(vec![
+            user_documentation_commit(),
+            plugin_abi_test_commit(),
+        ])
     }
 }
 
@@ -373,6 +376,91 @@ fn user_documentation_commit() -> CommitPlan {
              configuration arguments, which include \
              --enable-multi-target, so mismatches are rejected at \
              load time with no new code.",
+        ]
+        .into_iter()
+        .map(|paragraph| paragraph.to_string())
+        .collect(),
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 2: the plugin ABI test the plan gates p10 on. A plugin
+/// that records the address of targetm and a hook value at start
+/// and rechecks them at finish: reachable under the usual name,
+/// answering, and one stable target per invocation — under any
+/// build, single- or multi-target.
+fn plugin_abi_test_commit() -> CommitPlan {
+    let new_plugin = Edit::NewFile {
+        path: "gcc/testsuite/gcc.dg/plugin/multi_target_plugin.cc"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/multi_target_plugin.cc"
+        )
+        .to_string(),
+    };
+    let new_test = Edit::NewFile {
+        path: "gcc/testsuite/gcc.dg/plugin/multi-target-abi-1.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/multi-target-abi-1.c"
+        )
+        .to_string(),
+    };
+    let register_test = Edit::Anchored {
+        file: "gcc/testsuite/gcc.dg/plugin/plugin.exp".into(),
+        anchor: Anchor::once(
+            "p10c2-plugin-list",
+            "    { selfassign.cc self-assign-test-1.c \
+             self-assign-test-2.c } \\\n",
+        ),
+        operation: Operation::InsertAfter(
+            "    { multi_target_plugin.cc multi-target-abi-1.c } \
+             \\\n"
+                .to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![new_plugin, new_test, register_test],
+        log: vec![
+            LogEntry::new(
+                "gcc/testsuite/gcc.dg/plugin/multi_target_plugin.cc",
+                None,
+                "New test plugin.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/gcc.dg/plugin/multi-target-abi-1.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/gcc.dg/plugin/plugin.exp",
+                None,
+                "Register them.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p10-docs/2-plugin-abi-test".into(),
+        title: "testsuite: exercise the multi-target plugin contract"
+            .into(),
+        body: vec![
+            "The documented plugin contract gets its test. The \
+             plugin records the address of targetm and the value of \
+             one of its hooks when the unit starts and rechecks \
+             both when compilation finishes: targetm stays \
+             reachable under its usual name — through the active \
+             target's pointer in a multi-target build, as the \
+             global structure otherwise — its hooks answer, and \
+             one invocation observes exactly one target \
+             throughout. The test is deliberately \
+             configuration-agnostic: it must pass identically \
+             under a single-target build, where the contract is \
+             the status quo, and under a multi-target build, where \
+             it is the documented ABI statement.",
         ]
         .into_iter()
         .map(|paragraph| paragraph.to_string())
