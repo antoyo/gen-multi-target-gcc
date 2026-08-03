@@ -14,6 +14,7 @@ mod p08_activate;
 mod p09_driver;
 mod p10_docs;
 mod p11_jit;
+mod p12_porting;
 
 use crate::changelog::{self, ChangeLogLocations};
 use crate::config::Config;
@@ -63,6 +64,7 @@ pub fn registry() -> Vec<Box<dyn Phase>> {
         Box::new(p09_driver::Driver),
         Box::new(p10_docs::Documentation),
         Box::new(p11_jit::Jit),
+        Box::new(p12_porting::Porting),
     ]
 }
 
