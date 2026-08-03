@@ -873,6 +873,15 @@ fn jit_tests_commit() -> CommitPlan {
         )
         .to_string(),
     };
+    let longdouble_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-longdouble.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/\
+             test-multi-target-longdouble.c"
+        )
+        .to_string(),
+    };
 
     let exp_reproducers = Edit::Anchored {
         file: "gcc/testsuite/jit.dg/jit.exp".into(),
@@ -934,7 +943,7 @@ fn jit_tests_commit() -> CommitPlan {
 
     let transform = Transform {
         edits: vec![exp_environment, exp_reproducers,
-                    two_contexts_test, error_test],
+                    two_contexts_test, longdouble_test, error_test],
         log: vec![
             LogEntry::new(
                 "gcc/testsuite/jit.dg/jit.exp",
@@ -944,6 +953,12 @@ fn jit_tests_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/testsuite/jit.dg/\
                  test-multi-target-two-contexts.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/\
+                 test-multi-target-longdouble.c",
                 None,
                 "New test.",
             ),
@@ -970,7 +985,12 @@ fn jit_tests_commit() -> CommitPlan {
              and for the first secondary again, and the first and \
              third outputs must be byte-identical — any state the \
              middle activation leaks into the third shows up as a \
-             byte difference. The error test checks the \
+             byte difference. The long double test aims the same \
+             comparison at the sharpest shared state: x86-64 and \
+             m68k both keep an 80-bit extended float in XFmode with \
+             different layouts, installed at activation time, and a \
+             leaked format means silently wrong constant bits, not \
+             a crash. The error test checks the \
              unknown-triple rejection, which behaves identically \
              under any build: a single-target compiler accepts \
              exactly its own triple.",
