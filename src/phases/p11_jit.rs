@@ -744,10 +744,270 @@ fn target_switching_commit() -> CommitPlan {
         ),
     };
 
+    let primary_mode_tables = Edit::Anchored {
+        file: "gcc/Makefile.in".into(),
+        anchor: Anchor::once(
+            "p11c2-primary-mode-tables",
+            "CFLAGS-target-backend-def.o += \
+             -DTARGET_BACKEND_PRIMARY_TRIPLE=\"\\\"$(target)\\\"\"\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "CFLAGS-target-backend-def.o += \
+                 -DTARGET_BACKEND_PRIMARY_TRIPLE=\"\\\"$(target)\\\"\"\n",
+                "ifneq ($(multi_target_tags),)\n",
+                "# Switching back to the primary must reinstall its \
+                 runtime mode\n",
+                "# tables like any other activation: the host \
+                 descriptor binds the\n",
+                "# primary tag's blob (the primary tag is always the \
+                 first).\n",
+                "CFLAGS-target-backend-def.o += \\\n",
+                "  -DMT_BACKEND_MODE_TABLES=mt_mode_tables_\
+                 $(firstword $(multi_target_tags))\n",
+                "endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let owner_map_include = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p11c2-owner-map-include",
+            concat!(
+                "#include \"ggc.h\"\n",
+                "#include \"mode-tables.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"ggc.h\"\n",
+                "#include \"hash-map.h\"\n",
+                "#include \"mode-tables.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let owner_map_thunks = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p11c2-owner-map-thunks",
+            concat!(
+                "/* cfun->machine belongs to the port; the generated \
+                 wrapper macros\n",
+                "   of a multi-target build route its markers here \
+                 (gengtype's\n",
+                "   --mt-thunk).  The wrappers only call on non-null \
+                 pointers, so a\n",
+                "   port with no machine_function never arrives \
+                 here.  */\n",
+                "\n",
+                "void\n",
+                "mt_active_ggc_mx_machine_function (void *x_p)\n",
+                "{\n",
+                "  gcc_assert \
+                 (this_target_backend->x_ggc_mx_machine_function\n",
+                "\t      != NULL);\n",
+                "  this_target_backend->x_ggc_mx_machine_function \
+                 (x_p);\n",
+                "}\n",
+                "\n",
+                "void\n",
+                "mt_active_pch_nx_machine_function (void *x_p)\n",
+                "{\n",
+                "  gcc_assert \
+                 (this_target_backend->x_pch_nx_machine_function\n",
+                "\t      != NULL);\n",
+                "  this_target_backend->x_pch_nx_machine_function \
+                 (x_p);\n",
+                "}\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* cfun->machine belongs to the port; the generated \
+                 wrapper macros\n",
+                "   of a multi-target build route its markers here \
+                 (gengtype's\n",
+                "   --mt-thunk).  The wrappers only call on non-null \
+                 pointers, so a\n",
+                "   port with no machine_function never arrives \
+                 here.\n",
+                "\n",
+                "   Every registered backend's roots stay installed \
+                 across\n",
+                "   activations, so a collection can reach another \
+                 target's\n",
+                "   functions: each machine_function must be walked \
+                 by the port\n",
+                "   that laid it out, not by the active one.  The \
+                 recorder notes\n",
+                "   the allocating backend; a freed object's entry \
+                 is overwritten\n",
+                "   when the allocator reuses its address for a new\n",
+                "   machine_function.  */\n",
+                "\n",
+                "static hash_map<void *, const struct target_backend \
+                 *>\n",
+                "  *mt_machine_function_owners;\n",
+                "\n",
+                "void\n",
+                "mt_record_machine_function_owner (void *machine)\n",
+                "{\n",
+                "  if (mt_machine_function_owners == NULL)\n",
+                "    mt_machine_function_owners\n",
+                "      = new hash_map<void *, const struct \
+                 target_backend *> ();\n",
+                "  mt_machine_function_owners->put (machine, \
+                 this_target_backend);\n",
+                "}\n",
+                "\n",
+                "/* The backend whose init_machine_status allocated \
+                 MACHINE; the\n",
+                "   active backend when no record exists.  */\n",
+                "\n",
+                "static const struct target_backend *\n",
+                "mt_machine_function_owner (void *machine)\n",
+                "{\n",
+                "  const struct target_backend **slot\n",
+                "    = (mt_machine_function_owners != NULL\n",
+                "       ? mt_machine_function_owners->get (machine) \
+                 : NULL);\n",
+                "  return slot != NULL ? *slot : \
+                 this_target_backend;\n",
+                "}\n",
+                "\n",
+                "void\n",
+                "mt_active_ggc_mx_machine_function (void *x_p)\n",
+                "{\n",
+                "  const struct target_backend *owner\n",
+                "    = mt_machine_function_owner (x_p);\n",
+                "  gcc_assert (owner->x_ggc_mx_machine_function != \
+                 NULL);\n",
+                "  owner->x_ggc_mx_machine_function (x_p);\n",
+                "}\n",
+                "\n",
+                "void\n",
+                "mt_active_pch_nx_machine_function (void *x_p)\n",
+                "{\n",
+                "  const struct target_backend *owner\n",
+                "    = mt_machine_function_owner (x_p);\n",
+                "  gcc_assert (owner->x_pch_nx_machine_function != \
+                 NULL);\n",
+                "  owner->x_pch_nx_machine_function (x_p);\n",
+                "}\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let owner_declaration = Edit::Anchored {
+        file: "gcc/target-registry.h".into(),
+        anchor: Anchor::once(
+            "p11c2-owner-declaration",
+            concat!(
+                "/* Make the backend built for a triplet the one the \
+                 compiler\n",
+                "   addresses; an unknown triplet is a fatal \
+                 error.  */\n",
+                "extern void activate_target_backend (const char \
+                 *);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Make the backend built for a triplet the one the \
+                 compiler\n",
+                "   addresses; an unknown triplet is a fatal \
+                 error.  */\n",
+                "extern void activate_target_backend (const char \
+                 *);\n",
+                "\n",
+                "/* Note the backend whose init_machine_status \
+                 allocated a\n",
+                "   machine_function; garbage collection walks the \
+                 object with its\n",
+                "   allocator's marker.  */\n",
+                "extern void mt_record_machine_function_owner (void \
+                 *);\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let function_include = Edit::Anchored {
+        file: "gcc/function.cc".into(),
+        anchor: Anchor::once(
+            "p11c2-function-include",
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"stringpool.h\"\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#include \"target-backend.h\"\n",
+                "#include \"target-registry.h\"\n",
+                "#include \"stringpool.h\"\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let function_record = Edit::Anchored {
+        file: "gcc/function.cc".into(),
+        anchor: Anchor::once(
+            "p11c2-function-record",
+            concat!(
+                "  if (init_machine_status)\n",
+                "    cfun->machine = (*init_machine_status) ();\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  if (this_target_backend->x_override_abi_format != \
+                 NULL)\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  if (init_machine_status)\n",
+                "    cfun->machine = (*init_machine_status) ();\n",
+                "\n",
+                "#if ENABLE_MULTI_TARGET\n",
+                "  /* Garbage collection walks the object with its \
+                 allocator's\n",
+                "     marker; see \
+                 mt_record_machine_function_owner.  */\n",
+                "  if (cfun->machine != NULL)\n",
+                "    mt_record_machine_function_owner \
+                 (cfun->machine);\n",
+                "\n",
+                "  if (this_target_backend->x_override_abi_format != \
+                 NULL)\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let transform = Transform {
         edits: vec![roots_flags, roots_registration,
+                    primary_mode_tables, owner_map_include,
+                    owner_map_thunks, owner_declaration,
+                    function_include, function_record,
                     default_activation],
         log: vec![
+            LogEntry::new(
+                "gcc/Makefile.in",
+                None,
+                "Bind the primary tag's mode tables into the host \
+                 descriptor.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                None,
+                "Include hash-map.h.",
+            ),
             LogEntry::new(
                 "gcc/target-registry.cc",
                 Some("gt_roots_registered"),
@@ -759,6 +1019,37 @@ fn target_switching_commit() -> CommitPlan {
                 Some("install_target_backend"),
                 "Register each backend's roots once and keep them \
                  registered.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_machine_function_owners"),
+                "New map; record each machine_function's allocating \
+                 backend.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_ggc_mx_machine_function"),
+                "Walk a machine_function with its owner's marker.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_pch_nx_machine_function"),
+                "Likewise.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.h",
+                Some("mt_record_machine_function_owner"),
+                "Declare it.",
+            ),
+            LogEntry::new(
+                "gcc/function.cc",
+                None,
+                "Include target-registry.h.",
+            ),
+            LogEntry::new(
+                "gcc/function.cc",
+                Some("allocate_struct_function"),
+                "Record the new machine_function's owner.",
             ),
             LogEntry::new(
                 "gcc/toplev.cc",
@@ -795,6 +1086,33 @@ fn target_switching_commit() -> CommitPlan {
              already switched would read as \"keep the previous \
              target\" — an unselected compilation must mean the \
              primary, so the scan now activates it explicitly.",
+            "Two pre-switching assumptions surface once one process \
+             activates target after target. The host descriptor \
+             carried no mode tables — the primary's runtime tables \
+             were its seeded natives, pristine in any process that \
+             never activates anything else — so switching back to \
+             the primary kept the previous secondary's tables, and \
+             a default-target compilation after an m68k one looked \
+             for a 16-bit float mode in a float chain that ends at \
+             extended double. The descriptor now binds the primary \
+             tag's blob, and re-activation reinstalls it like any \
+             other activation; a process that never switches \
+             installs values identical to its seed.",
+            "Keeping every target's roots reachable has one \
+             consequence for the collector: it can now find another \
+             target's struct function objects, and cfun->machine is \
+             laid out by the port that allocated it. The registry's \
+             machine_function marker thunks used to dispatch on the \
+             active backend, which walks a foreign object with the \
+             wrong port's marker — or asserts, when the active port \
+             has no machine_function of its own. \
+             allocate_struct_function now records the allocating \
+             backend of every machine_function, and the thunks walk \
+             each object with its owner's marker. The record lives \
+             in an ordinary hash table keyed by address: a freed \
+             object's entry is dead weight until the allocator \
+             reuses the address for a new machine_function, at \
+             which point the recorder overwrites it.",
         ]
         .into_iter()
         .map(|paragraph| paragraph.to_string())
@@ -891,6 +1209,47 @@ fn jit_tests_commit() -> CommitPlan {
         )
         .to_string(),
     };
+    let threads_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-threads.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/\
+             test-multi-target-threads.c"
+        )
+        .to_string(),
+    };
+
+    let exp_pthread = Edit::Anchored {
+        file: "gcc/testsuite/jit.dg/jit.exp".into(),
+        anchor: Anchor::once(
+            "p11c3-exp-pthread",
+            concat!(
+                "    # test-threads.c needs to be linked against \
+                 pthreads\n",
+                "    if {[string match \"*test-threads.c\" $prog]} \
+                 {\n",
+                "\tappend extra_tool_flags \" -lpthread\"\n",
+                "    }\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "    # test-threads.c needs to be linked against \
+                 pthreads\n",
+                "    if {[string match \"*test-threads.c\" $prog]} \
+                 {\n",
+                "\tappend extra_tool_flags \" -lpthread\"\n",
+                "    }\n",
+                "\n",
+                "    # ... as does test-multi-target-threads.c\n",
+                "    if {[string match \
+                 \"*test-multi-target-threads.c\" $prog]} {\n",
+                "\tappend extra_tool_flags \" -lpthread\"\n",
+                "    }\n",
+            )
+            .to_string(),
+        ),
+    };
 
     let exp_reproducers = Edit::Anchored {
         file: "gcc/testsuite/jit.dg/jit.exp".into(),
@@ -951,14 +1310,15 @@ fn jit_tests_commit() -> CommitPlan {
     };
 
     let transform = Transform {
-        edits: vec![exp_environment, exp_reproducers,
+        edits: vec![exp_environment, exp_reproducers, exp_pthread,
                     two_contexts_test, longdouble_test,
-                    reuse_context_test, error_test],
+                    reuse_context_test, threads_test, error_test],
         log: vec![
             LogEntry::new(
                 "gcc/testsuite/jit.dg/jit.exp",
                 None,
-                "Expose the secondary targets to the tests.",
+                "Expose the secondary targets to the tests; link \
+                 the threads test against pthreads.",
             ),
             LogEntry::new(
                 "gcc/testsuite/jit.dg/\
@@ -975,6 +1335,12 @@ fn jit_tests_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/testsuite/jit.dg/\
                  test-multi-target-reuse-context.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/\
+                 test-multi-target-threads.c",
                 None,
                 "New test.",
             ),
@@ -1001,7 +1367,10 @@ fn jit_tests_commit() -> CommitPlan {
              and for the first secondary again, and the first and \
              third outputs must be byte-identical — any state the \
              middle activation leaks into the third shows up as a \
-             byte difference. The long double test aims the same \
+             byte difference. Default-target compilations bracket \
+             the sequence and must also match each other, so a \
+             switch that disturbs the unselected primary shows up \
+             the same way. The long double test aims the same \
              comparison at the sharpest shared state: x86-64 and \
              m68k both keep an 80-bit extended float in XFmode with \
              different layouts, installed at activation time, and a \
@@ -1013,7 +1382,16 @@ fn jit_tests_commit() -> CommitPlan {
              once it has compiled shows up as a middle output \
              identical to the first, and state leaked between \
              playbacks of one recording as a first-versus-third \
-             byte difference. The error test checks the \
+             byte difference. The threads test compiles from \
+             concurrent threads, one per configured target with \
+             the default target included, a fresh context per \
+             iteration: libgccjit serializes the compilations \
+             internally, but every interleaving of activations \
+             must leave each thread's outputs byte-identical \
+             across its iterations. Its workers never touch the \
+             dejagnu harness, which is not thread-safe; they \
+             record their results and the main thread reports \
+             after joining. The error test checks the \
              unknown-triple rejection, which behaves identically \
              under any build: a single-target compiler accepts \
              exactly its own triple.",

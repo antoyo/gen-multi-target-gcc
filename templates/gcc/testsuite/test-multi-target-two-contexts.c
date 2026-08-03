@@ -1,6 +1,9 @@
 /* Compile for one target, for another, then for the first again,
    all in a single process: the third compilation must reproduce
-   the first byte for byte.  */
+   the first byte for byte.  The secondary sequence is bracketed by
+   default-target compilations, which must also match each other:
+   switching away and back must leave the unselected configuration
+   undisturbed.  */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,7 +89,8 @@ main (int argc, char **argv)
   const char *secondaries = getenv ("JIT_MULTI_TARGET_SECONDARIES");
   char *list, *first, *second;
   char *first_output, *third_output;
-  long first_size, third_size;
+  char *default_before, *default_after;
+  long first_size, third_size, before_size, after_size;
 
   if (secondaries == NULL || secondaries[0] == '\0')
     {
@@ -98,11 +102,13 @@ main (int argc, char **argv)
   first = strtok (list, " ");
   second = strtok (NULL, " ");
 
-  if (!compile_square_for (first, "tmp-two-contexts-1.s")
+  if (!compile_square_for (NULL, "tmp-two-contexts-0.s")
+      || !compile_square_for (first, "tmp-two-contexts-1.s")
       /* With a single secondary the middle compilation uses the
 	 default target; the switch away and back is what counts.  */
       || !compile_square_for (second, "tmp-two-contexts-2.s")
-      || !compile_square_for (first, "tmp-two-contexts-3.s"))
+      || !compile_square_for (first, "tmp-two-contexts-3.s")
+      || !compile_square_for (NULL, "tmp-two-contexts-4.s"))
     {
       totals ();
       return 0;
@@ -119,6 +125,20 @@ main (int argc, char **argv)
     fail ("first and third compilations differ");
   else
     pass ("first and third compilations are byte-identical");
+
+  default_before = read_whole_file ("tmp-two-contexts-0.s",
+				    &before_size);
+  default_after = read_whole_file ("tmp-two-contexts-4.s",
+				   &after_size);
+  if (default_before == NULL || default_after == NULL)
+    fail ("reading the default outputs back");
+  else if (before_size != after_size
+	   || memcmp (default_before, default_after,
+		      before_size) != 0)
+    fail ("default compilations before and after differ");
+  else
+    pass ("default compilations before and after are "
+	  "byte-identical");
 
   totals ();
   return 0;
