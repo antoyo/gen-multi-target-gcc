@@ -882,6 +882,15 @@ fn jit_tests_commit() -> CommitPlan {
         )
         .to_string(),
     };
+    let reuse_context_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-reuse-context.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/\
+             test-multi-target-reuse-context.c"
+        )
+        .to_string(),
+    };
 
     let exp_reproducers = Edit::Anchored {
         file: "gcc/testsuite/jit.dg/jit.exp".into(),
@@ -943,7 +952,8 @@ fn jit_tests_commit() -> CommitPlan {
 
     let transform = Transform {
         edits: vec![exp_environment, exp_reproducers,
-                    two_contexts_test, longdouble_test, error_test],
+                    two_contexts_test, longdouble_test,
+                    reuse_context_test, error_test],
         log: vec![
             LogEntry::new(
                 "gcc/testsuite/jit.dg/jit.exp",
@@ -959,6 +969,12 @@ fn jit_tests_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/testsuite/jit.dg/\
                  test-multi-target-longdouble.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/\
+                 test-multi-target-reuse-context.c",
                 None,
                 "New test.",
             ),
@@ -990,7 +1006,14 @@ fn jit_tests_commit() -> CommitPlan {
              m68k both keep an 80-bit extended float in XFmode with \
              different layouts, installed at activation time, and a \
              leaked format means silently wrong constant bits, not \
-             a crash. The error test checks the \
+             a crash. The reuse test retargets one context in \
+             place: it builds the function once and compiles the \
+             same recording three times with set_target calls in \
+             between, so a retarget that stops steering a context \
+             once it has compiled shows up as a middle output \
+             identical to the first, and state leaked between \
+             playbacks of one recording as a first-versus-third \
+             byte difference. The error test checks the \
              unknown-triple rejection, which behaves identically \
              under any build: a single-target compiler accepts \
              exactly its own triple.",
