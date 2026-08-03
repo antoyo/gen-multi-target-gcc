@@ -85,6 +85,7 @@ impl Phase for Activation {
             cumulative_magic_commit(),
             register_filter_layout_commit(),
             target_library_guard_commit(),
+            pic_offset_table_capture_commit(),
         ])
     }
 }
@@ -8320,14 +8321,17 @@ fn pointer_regnum_flip_commit() -> CommitPlan {
         ),
         operation: Operation::Replace(
             concat!(
-                "#if ENABLE_MULTI_TARGET && !defined IN_TARGET_CODE\n",
+                "#if ENABLE_MULTI_TARGET\n",
                 "/* A multi-target host cannot compare the active \
                  target's register\n",
-                "   numbers here, so every slot stays distinct; when \
-                 the active\n",
-                "   target's pointers share a register, \
-                 initialization stores one\n",
-                "   rtx through every alias.  */\n",
+                "   numbers here, so every slot stays distinct, in \
+                 target code too:\n",
+                "   every translation unit must lay target_rtl out \
+                 the same way.\n",
+                "   When the active target's pointers share a \
+                 register,\n",
+                "   initialization stores one rtx through every \
+                 alias.  */\n",
                 "  GR_HARD_FRAME_POINTER,\n",
                 "  GR_ARG_POINTER,\n",
                 "#else\n",
@@ -8514,7 +8518,12 @@ fn pointer_regnum_flip_commit() -> CommitPlan {
              multi-target host — with init_emit_regs storing one rtx \
              through every alias for a target whose pointers share a \
              register — and the two guarded uses in gen_rtx_REG and \
-             dwarf2out test the aliasing at runtime instead."
+             dwarf2out test the aliasing at runtime instead. Target \
+             code sees the distinct slots as well: target_rtl is one \
+             structure shared across every surface, so a backend \
+             whose own aliasing conditions collapse the enum, as \
+             m68k's frame pointer does, would otherwise read every \
+             member after the slot array through a shifted layout."
                 .to_string(),
         ],
         transforms: vec![transform],
@@ -16680,6 +16689,207 @@ fn target_library_guard_commit() -> CommitPlan {
              guard takes the canonical USED_FOR_TARGET exclusion, \
              so a target library sees the primary's raw constants, \
              exactly as a single-target build compiles it."
+                .to_string(),
+        ],
+        transforms: vec![transform],
+        changes_artifacts: vec![],
+        style_allowances: vec![],
+    }
+}
+
+/// Commit 65: PIC_OFFSET_TABLE_REGNUM is the fifth pointer register
+/// number, and host code asked the primary: init_emit_regs built
+/// pic_offset_table_rtx from x86's macro, so an m68k -fPIC compile
+/// took register 3 — %d3 — as its GOT base instead of %a5, and final
+/// could not recognize the loads built on it. One captured callable,
+/// like CONSTANT_ADDRESS_P; the port macros read runtime state
+/// (flag_pic, the reload progress, x86's pseudo-PIC predicate), so
+/// the capture re-evaluates on every read.
+fn pic_offset_table_capture_commit() -> CommitPlan {
+    let descriptor_field = Edit::Anchored {
+        file: "gcc/target-backend.h".into(),
+        anchor: Anchor::once(
+            "p08c65-descriptor-field",
+            r##"  /* CONSTANT_ADDRESS_P.  */
+  bool (*x_constant_address_p) (rtx);
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  /* CONSTANT_ADDRESS_P.  */
+  bool (*x_constant_address_p) (rtx);
+
+  /* PIC_OFFSET_TABLE_REGNUM.  */
+  unsigned int (*x_pic_offset_table_regnum) (void);
+};
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_thunk = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c65-descriptor-thunk",
+            concat!(
+                "/* C++ gives a const object internal linkage unless \
+                 it is declared\n",
+                "   extern first; the registry must see this \
+                 symbol.  */\n",
+            ),
+        ),
+        operation: Operation::InsertBefore(
+            r##"/* PIC_OFFSET_TABLE_REGNUM, the register that holds the PIC base.
+   A port may define it in terms of runtime state (m68k reads
+   flag_pic and the reload progress, x86 asks its pseudo-PIC
+   predicate), so the capture re-evaluates the macro on every
+   read.  */
+
+static unsigned int
+backend_pic_offset_table_regnum (void)
+{
+  return PIC_OFFSET_TABLE_REGNUM;
+}
+
+"##.to_string(),
+        ),
+    };
+
+    let descriptor_initializer = Edit::Anchored {
+        file: "gcc/target-backend-def.cc".into(),
+        anchor: Anchor::once(
+            "p08c65-descriptor-initializer",
+            r##"  backend_constant_address_p,
+};
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"  backend_constant_address_p,
+  backend_pic_offset_table_regnum,
+};
+"##.to_string(),
+        ),
+    };
+
+    let registry_boot = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c65-registry-boot",
+            r##"bool (*mt_active_constant_address_p) (rtx);
+static const int mt_constant_address_boot
+  = (mt_active_constant_address_p
+     = default_target_backend.x_constant_address_p, 0);
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"bool (*mt_active_constant_address_p) (rtx);
+static const int mt_constant_address_boot
+  = (mt_active_constant_address_p
+     = default_target_backend.x_constant_address_p, 0);
+
+unsigned int (*mt_active_pic_offset_table_regnum) (void);
+static const int mt_pic_offset_table_boot
+  = (mt_active_pic_offset_table_regnum
+     = default_target_backend.x_pic_offset_table_regnum, 0);
+"##.to_string(),
+        ),
+    };
+
+    let registry_install = Edit::Anchored {
+        file: "gcc/target-registry.cc".into(),
+        anchor: Anchor::once(
+            "p08c65-registry-install",
+            "  mt_active_constant_address_p = \
+             backend->x_constant_address_p;\n",
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  mt_active_constant_address_p = \
+                 backend->x_constant_address_p;\n",
+                "  mt_active_pic_offset_table_regnum\n",
+                "    = backend->x_pic_offset_table_regnum;\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let defaults_flip = Edit::Anchored {
+        file: "gcc/defaults.h".into(),
+        anchor: Anchor::once(
+            "p08c65-defaults-flip",
+            r##"#undef NO_FUNCTION_CSE
+#define NO_FUNCTION_CSE \
+  (mt_active_target_scalars->x_no_function_cse () != 0)
+#endif
+"##,
+        ),
+        operation: Operation::Replace(
+            r##"#undef NO_FUNCTION_CSE
+#define NO_FUNCTION_CSE \
+  (mt_active_target_scalars->x_no_function_cse () != 0)
+extern unsigned int (*mt_active_pic_offset_table_regnum) (void);
+#undef PIC_OFFSET_TABLE_REGNUM
+#define PIC_OFFSET_TABLE_REGNUM \
+  (mt_active_pic_offset_table_regnum ())
+#endif
+"##.to_string(),
+        ),
+    };
+
+    let transform = Transform {
+        edits: vec![
+            descriptor_field,
+            descriptor_thunk,
+            descriptor_initializer,
+            registry_boot,
+            registry_install,
+            defaults_flip,
+        ],
+        log: vec![
+            LogEntry::new(
+                "gcc/target-backend.h",
+                Some("target_backend"),
+                "New member x_pic_offset_table_regnum.",
+            ),
+            LogEntry::new(
+                "gcc/target-backend-def.cc",
+                Some("backend_pic_offset_table_regnum"),
+                "New function; capture PIC_OFFSET_TABLE_REGNUM.",
+            ),
+            LogEntry::new(
+                "gcc/target-registry.cc",
+                Some("mt_active_pic_offset_table_regnum"),
+                "New pointer; boot it to the primary's capture and \
+                 install the active backend's.",
+            ),
+            LogEntry::new(
+                "gcc/defaults.h",
+                None,
+                "Route PIC_OFFSET_TABLE_REGNUM through the active \
+                 capture in multi-target host code.",
+            ),
+        ],
+    };
+
+    CommitPlan {
+        slug: "p08-activate/65-pic-offset-table".into(),
+        title: "Read PIC_OFFSET_TABLE_REGNUM from the active backend"
+            .into(),
+        body: vec![
+            "PIC_OFFSET_TABLE_REGNUM is the fifth pointer register \
+             number, and host code asked the primary: \
+             init_emit_regs built pic_offset_table_rtx from x86's \
+             macro, so an m68k -fPIC compile took register 3 — %d3, \
+             the number x86 gives %ebx — as its GOT base instead of \
+             %a5, and final could not recognize the loads built on \
+             it. The macro cannot join the captured scalars of the \
+             register-tables unit, which reads the target macros \
+             without rtl.h, because every port defines it in terms \
+             of runtime RTL state: m68k reads flag_pic and the \
+             reload progress, x86 asks its pseudo-PIC predicate. It \
+             becomes a captured callable of the backend descriptor \
+             instead, like CONSTANT_ADDRESS_P before it, routed \
+             through a registry-installed pointer that re-evaluates \
+             the port's macro on every read."
                 .to_string(),
         ],
         transforms: vec![transform],
