@@ -598,14 +598,15 @@ static const char *mt_selected_target;
 }
 
 /* When a secondary target is selected, install its captured specs
-   over the driver's built-in ones: the assembler spec, and the
-   named specs it references through %(name), which set_spec enters
-   into the list every later expansion resolves names against.
-   This runs inside set_up_specs, once every spec source has been
-   read and before switch validation, so switches that only the
-   selection's specs match validate.  The captured option defaults
-   are not run: they act on configure-time defaults, which only the
-   primary has.  */
+   over the driver's built-in ones: the assembler spec, the named
+   specs the link command references — the linker emulation and the
+   dynamic linker live in "link" — and the named specs they
+   reference through %(name), which set_spec enters into the list
+   every later expansion resolves names against.  This runs inside
+   set_up_specs, once every spec source has been read and before
+   switch validation, so switches that only the selection's specs
+   match validate.  The captured option defaults are not run: they
+   act on configure-time defaults, which only the primary has.  */
 
 static void
 mt_install_driver_specs (void)
@@ -617,6 +618,27 @@ mt_install_driver_specs (void)
        entry < mt_selected_capture->num_extra_specs; entry++)
     set_spec (mt_selected_capture->extra_specs[entry].name,
 	      mt_selected_capture->extra_specs[entry].spec, false);
+  for (size_t entry = 0;
+       entry < mt_selected_capture->num_link_specs; entry++)
+    {
+      const char *spec = mt_selected_capture->link_specs[entry].spec;
+#ifdef HAVE_LD_SYSROOT
+      /* The sysroot option rides the link spec, exactly as
+	 set_up_specs grafts it onto the built-in one this capture
+	 replaces.  */
+      if (target_system_root
+	  && strcmp (mt_selected_capture->link_specs[entry].name,
+		     "link") == 0)
+	{
+	  obstack_grow (&obstack, "%(sysroot_spec) ",
+			strlen ("%(sysroot_spec) "));
+	  obstack_grow0 (&obstack, spec, strlen (spec));
+	  spec = XOBFINISH (&obstack, const char *);
+	}
+#endif
+      set_spec (mt_selected_capture->link_specs[entry].name, spec,
+		false);
+    }
 }
 #endif
 "##
@@ -651,6 +673,12 @@ mt_install_driver_specs (void)
 	  mt_selected_capture = mt_driver_specs_registry[index];
 	  break;
 	}
+
+  /* A selected secondary is a cross compilation: the configured
+     target's native startfile prefixes must stay out of its
+     link.  */
+  if (mt_selected_capture != NULL)
+    cross_compile = "1";
 }
 "##
             .to_string(),
@@ -688,6 +716,69 @@ mt_install_driver_specs (void)
         ),
     };
 
+    let hoist_libatomic_fragment = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-hoist-libatomic",
+            concat!(
+                "/* Here is the spec for running the linker, after \
+                 compiling all files.  */\n",
+                "\n",
+                "#if defined(TARGET_PROVIDES_LIBATOMIC) && \
+                 defined(USE_LD_AS_NEEDED)\n",
+                "#ifdef USE_LD_AS_NEEDED_LDSCRIPT\n",
+                "#define LINK_LIBATOMIC_SPEC \
+                 \"%{!fno-link-libatomic:-latomic_asneeded} \"\n",
+                "#else\n",
+                "#define LINK_LIBATOMIC_SPEC \
+                 \"%{!fno-link-libatomic:\" LD_AS_NEEDED_OPTION \\\n",
+                "\t\t\t    \" -latomic \" LD_NO_AS_NEEDED_OPTION \
+                 \"} \"\n",
+                "#endif\n",
+                "#else\n",
+                "#define LINK_LIBATOMIC_SPEC \"\"\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "/* Here is the spec for running the linker, after \
+                 compiling all files.  */\n",
+            )
+            .to_string(),
+        ),
+    };
+
+    let cross_reassert = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-cross-reassert",
+            concat!(
+                "  /* Look for startfiles in the standard places.  \
+                 */\n",
+                "  if (*startfile_prefix_spec != 0\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  /* A specs file read above may have reset the \
+                 cross_compile spec;\n",
+                "     a selected secondary stays a cross \
+                 compilation.  */\n",
+                "  if (mt_selected_capture != NULL)\n",
+                "    cross_compile = \"1\";\n",
+                "#endif\n",
+                "\n",
+                "  /* Look for startfiles in the standard places.  \
+                 */\n",
+                "  if (*startfile_prefix_spec != 0\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let finalize_reset = Edit::Anchored {
         file: "gcc/gcc.cc".into(),
         anchor: Anchor::once(
@@ -715,6 +806,7 @@ mt_install_driver_specs (void)
         edits: vec![
             new_fragment_header,
             hoist_pie_fragments,
+            hoist_libatomic_fragment,
             new_specs_header,
             new_specs_source,
             makefile_driver_objects,
@@ -724,6 +816,7 @@ mt_install_driver_specs (void)
             resolve_capture,
             install_function,
             call_site,
+            cross_reassert,
             finalize_reset,
         ],
         log: vec![
@@ -768,6 +861,11 @@ mt_install_driver_specs (void)
             ),
             LogEntry::new(
                 "gcc/gcc.cc",
+                Some("LINK_LIBATOMIC_SPEC"),
+                "Move to driver-spec-macros.h.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
                 Some("mt_driver_specs_registry, \
                       mt_selected_capture, \
                       mt_install_driver_specs"),
@@ -776,13 +874,15 @@ mt_install_driver_specs (void)
             LogEntry::new(
                 "gcc/gcc.cc",
                 Some("mt_handle_target_option"),
-                "Resolve the selection's capture.",
+                "Resolve the selection's capture; treat a selected \
+                 secondary as a cross compilation.",
             ),
             LogEntry::new(
                 "gcc/gcc.cc",
                 Some("driver::set_up_specs"),
                 "Install the selection's specs before validating \
-                 switches.",
+                 switches; keep a selected secondary a cross \
+                 compilation past a specs file.",
             ),
             LogEntry::new(
                 "gcc/gcc.cc",
@@ -814,7 +914,9 @@ mt_install_driver_specs (void)
              the spec strings it bakes in move to a shared \
              driver-spec-macros.h: target macros compose their \
              specs with them — m68k's ASM_PCREL_SPEC does — so the \
-             capture context needs the same vocabulary. Installing \
+             capture context needs the same vocabulary; the \
+             libatomic link fragment gnu-user.h's link_gcc_c_sequence \
+             composes with moves for the same reason. Installing \
              the named specs \
              matters as much as the assembler spec itself: a \
              target's ASM_SPEC is commonly just %(name) references \
@@ -842,6 +944,24 @@ mt_install_driver_specs (void)
              function error; carrying the functions needs the \
              target's common code in the driver and stays a \
              follow-up. A single-target driver is unchanged."
+                .to_string(),
+            "The link command's named specs travel with the capture \
+             and install the same way: link — the linker emulation \
+             and the dynamic linker live there, and feeding the \
+             configured target's to a cross linker is an immediate \
+             unrecognised-emulation error — lib, libgcc, startfile, \
+             endfile, link_gcc_c_sequence and post_link. The driver \
+             routes their text only: the files they name (crt \
+             objects, libc, libgcc) resolve through the prefixes \
+             the user supplies with -B and --sysroot, exactly as \
+             they do for any cross driver, so a selected secondary \
+             also counts as a cross compilation — the configured \
+             target's native startfile prefixes (/lib, /usr/lib) \
+             must stay out of a foreign link. The captured libgcc \
+             spec is the target macro's value: the driver's runtime \
+             shared-libgcc rewrite acts on the built-in spec before \
+             the selection installs, and a secondary has no libgcc \
+             of this build to share in the first place."
                 .to_string(),
         ],
         transforms: vec![transform],
@@ -1418,7 +1538,10 @@ fn cross_tool_commit(config: &Config) -> CommitPlan {
             LogEntry::new(
                 "gcc/gcc.cc",
                 Some("find_a_program_1"),
-                "Split out of find_a_program.",
+                "Split out of find_a_program.  For a selected \
+                 secondary, never take a machine-agnostic \
+                 directory's bare as or ld — they are the \
+                 configured target's tools.",
             ),
             LogEntry::new(
                 "gcc/gcc.cc",

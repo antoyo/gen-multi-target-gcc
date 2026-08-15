@@ -47,6 +47,41 @@ along with GCC; see the file COPYING3.  If not see
 #define OPTION_DEFAULT_SPECS { "", "" }
 #endif
 
+#ifndef LINK_SPEC
+#define LINK_SPEC ""
+#endif
+
+#ifndef LIB_SPEC
+#define LIB_SPEC "%{!shared:%{g*:-lg} %{!p:%{!pg:-lc}}%{p:-lc_p}%{pg:-lc_p}}"
+#endif
+
+#ifndef LIBGCC_SPEC
+#if defined (REAL_LIBGCC_SPEC)
+#define LIBGCC_SPEC REAL_LIBGCC_SPEC
+#elif defined (LINK_LIBGCC_SPECIAL_1)
+#define LIBGCC_SPEC "libgcc.a%s"
+#else
+#define LIBGCC_SPEC "-lgcc"
+#endif
+#endif
+
+#ifndef STARTFILE_SPEC
+#define STARTFILE_SPEC  \
+  "%{!shared:%{pg:gcrt0%O%s}%{!pg:%{p:mcrt0%O%s}%{!p:crt0%O%s}}}"
+#endif
+
+#ifndef ENDFILE_SPEC
+#define ENDFILE_SPEC ""
+#endif
+
+#ifndef LINK_GCC_C_SEQUENCE_SPEC
+#define LINK_GCC_C_SEQUENCE_SPEC "%G %{!nolibc:%L %G}"
+#endif
+
+#ifndef POST_LINK_SPEC
+#define POST_LINK_SPEC ""
+#endif
+
 #ifdef EXTRA_SPECS
 static const struct mt_driver_spec_entry mt_captured_extra_specs[]
   = { EXTRA_SPECS };
@@ -57,6 +92,19 @@ static const char *const mt_captured_self_specs[]
 
 static const struct mt_driver_spec_entry mt_captured_option_defaults[]
   = { OPTION_DEFAULT_SPECS };
+
+/* The named specs the link command references, in the shape the
+   driver's static spec list holds them.  */
+static const struct mt_driver_spec_entry mt_captured_link_specs[]
+  = {
+    { "link", LINK_SPEC },
+    { "lib", LIB_SPEC },
+    { "libgcc", LIBGCC_SPEC },
+    { "startfile", STARTFILE_SPEC },
+    { "endfile", ENDFILE_SPEC },
+    { "link_gcc_c_sequence", LINK_GCC_C_SEQUENCE_SPEC },
+    { "post_link", POST_LINK_SPEC },
+  };
 
 /* C++ gives a const object internal linkage unless it is declared
    extern first; the driver must see this symbol.  */
@@ -77,4 +125,6 @@ const struct mt_driver_specs MT_DRIVER_SPECS_SYMBOL =
   ARRAY_SIZE (mt_captured_self_specs),
   mt_captured_option_defaults,
   ARRAY_SIZE (mt_captured_option_defaults),
+  mt_captured_link_specs,
+  ARRAY_SIZE (mt_captured_link_specs),
 };

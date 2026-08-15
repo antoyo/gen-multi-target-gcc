@@ -60,6 +60,18 @@ find_a_program_1 (const char *name)
 	  auto ret = search(path_len + prefix_len);
 	  if (ret)
 	    return ret;
+#if ENABLE_MULTI_TARGET && defined (MT_SECONDARY_TARGET_TRIPLES)
+	  /* A machine-agnostic directory's bare "as" or "ld" is the
+	     configured target's tool (a build tree's wrapper, a
+	     native /usr/bin entry); a selected secondary uses only
+	     the prefixed names for the cross tools.  The compiler's
+	     own subprograms (cc1, collect2, lto-wrapper) are the
+	     shared multi-target binaries and resolve as always.  */
+	  if (mt_selected_capture != NULL
+	      && (strcmp (name, "as") == 0
+		  || strcmp (name, "ld") == 0))
+	    return NULL;
+#endif
 	}
 
       return search(path_len);

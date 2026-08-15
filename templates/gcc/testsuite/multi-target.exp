@@ -90,6 +90,31 @@ foreach { mt_tag mt_flag mt_expect } {
     }
 }
 
+# The selection's captured link specs compose the link command
+# line — the linker emulation must be the selected target's, never
+# the configured target's; -### shows it without needing the tools.
+foreach { mt_tag mt_expect } {
+    m68k {-m m68kelf}
+    aarch64 {-maarch64linux}
+} {
+    if { ![is-effective-target multi_target_$mt_tag] } {
+	continue
+    }
+    set test_name "driver-link-$mt_tag-1"
+    set mt_triple [multi_target_triple $mt_tag]
+    set options [list "additional_flags=--target=$mt_triple" \
+		     "additional_flags=-###"]
+    set output [${tool}_target_compile \
+		    "$srcdir/$subdir/default-unchanged-1.c" \
+		    "multi-target-link.exe" "executable" $options]
+    if { [string match "*$mt_expect*" $output]
+	 && ![string match "*elf_x86_64*" $output] } {
+	pass $test_name
+    } else {
+	fail $test_name
+    }
+}
+
 # The generic tests select targets themselves or not at all.
 dg-runtest [list "$srcdir/$subdir/unknown-target-1.c" \
 		"$srcdir/$subdir/default-unchanged-1.c"] "" ""

@@ -114,6 +114,19 @@ fn user_documentation_commit() -> CommitPlan {
                 "assembling without any reports an error naming \
                  the missing tool.\n",
                 "\n",
+                "Linking follows the same pattern: the selected \
+                 target's linker\n",
+                "specs provide the linker emulation and the \
+                 dynamic linker, and\n",
+                "the linker is searched for like the assembler.  \
+                 The driver\n",
+                "routes only text — the startup files and \
+                 libraries of a foreign\n",
+                "target come from the directories you supply with \
+                 @option{-B}\n",
+                "and @option{--sysroot}, as with any cross \
+                 compiler.\n",
+                "\n",
                 "Precompiled headers and @option{-flto} are not \
                  supported under a\n",
                 "secondary selection.\n",

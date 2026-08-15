@@ -68,4 +68,18 @@ along with GCC; see the file COPYING3.  If not see
 #define NO_FPIE_AND_FPIC_SPEC	FPIE_OR_FPIC_SPEC ":;"
 #endif
 
+/* The libatomic link fragment target macros compose their link
+   specs with (gnu-user.h's LINK_GCC_C_SEQUENCE_SPEC does).  */
+
+#if defined (TARGET_PROVIDES_LIBATOMIC) && defined (USE_LD_AS_NEEDED)
+#ifdef USE_LD_AS_NEEDED_LDSCRIPT
+#define LINK_LIBATOMIC_SPEC "%{!fno-link-libatomic:-latomic_asneeded} "
+#else
+#define LINK_LIBATOMIC_SPEC "%{!fno-link-libatomic:" LD_AS_NEEDED_OPTION \
+			    " -latomic " LD_NO_AS_NEEDED_OPTION "} "
+#endif
+#else
+#define LINK_LIBATOMIC_SPEC ""
+#endif
+
 #endif

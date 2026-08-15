@@ -61,6 +61,14 @@ struct mt_driver_specs
      for a per-target configuration channel to build on.  */
   const struct mt_driver_spec_entry *option_default_specs;
   size_t num_option_default_specs;
+
+  /* The named specs the link command references — the linker
+     emulation and the dynamic linker live in "link".  The driver
+     installs them for a selected secondary; the files they name
+     resolve through the prefixes the user supplies (-B, --sysroot),
+     as with any cross driver.  */
+  const struct mt_driver_spec_entry *link_specs;
+  size_t num_link_specs;
 };
 
 #endif

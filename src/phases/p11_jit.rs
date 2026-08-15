@@ -539,7 +539,14 @@ gcc_jit_context_set_target (gcc_jit_context *ctxt, const char *triple)
                  assembler must be\n",
                 "   discoverable the way the driver's ``--target=`` \
                  finds its\n",
-                "   tools.\n",
+                "   tools.  Linking an executable or a library \
+                 additionally needs\n",
+                "   the target's linker, startup files and \
+                 libraries: pass ``-B``\n",
+                "   and ``--sysroot`` driver options pointing at a \
+                 cross toolchain\n",
+                "   through \
+                 :func:`gcc_jit_context_add_driver_option`.\n",
                 "\n",
                 "   This entrypoint was added in \
                  :ref:`LIBGCCJIT_ABI_39`; you can test\n",
