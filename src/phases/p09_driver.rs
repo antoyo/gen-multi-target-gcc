@@ -218,9 +218,31 @@ mt_route_target_to_cc1 (void)
         ),
     };
 
+    let finalize_reset = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c1-finalize-reset",
+            concat!(
+                "  spec_machine = DEFAULT_TARGET_MACHINE;\n",
+                "  greatest_status = 1;\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "  spec_machine = DEFAULT_TARGET_MACHINE;\n",
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  mt_selected_target = NULL;\n",
+                "#endif\n",
+                "  greatest_status = 1;\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let transform = Transform {
         edits: vec![makefile_triples, handler, call_site,
-                    option_defaults],
+                    option_defaults, finalize_reset],
         log: vec![
             LogEntry::new(
                 "gcc/Makefile.in",
@@ -245,6 +267,11 @@ mt_route_target_to_cc1 (void)
                 Some("driver::set_up_specs"),
                 "Keep the primary's option defaults away from a \
                  selected secondary.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::finalize"),
+                "Clear the selection.",
             ),
         ],
     };
@@ -274,7 +301,10 @@ mt_route_target_to_cc1 (void)
              with the primary: another target's cc1 must not \
              receive them, and a target's own defaults arrive with \
              its captured specs. The last --target= wins, as \
-             repeated options conventionally do. A single-target \
+             repeated options conventionally do. The selection is \
+             per driver run: driver::finalize clears it, because \
+             libgccjit's embedded driver runs again in the same \
+             process. A single-target \
              driver is unchanged and keeps rejecting the option."
                 .to_string(),
         ],
@@ -658,6 +688,29 @@ mt_install_driver_specs (void)
         ),
     };
 
+    let finalize_reset = Edit::Anchored {
+        file: "gcc/gcc.cc".into(),
+        anchor: Anchor::once(
+            "p09c3-finalize-reset",
+            concat!(
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  mt_selected_target = NULL;\n",
+                "#endif\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            concat!(
+                "#if ENABLE_MULTI_TARGET \
+                 && defined (MT_SECONDARY_TARGET_TRIPLES)\n",
+                "  mt_selected_target = NULL;\n",
+                "  mt_selected_capture = NULL;\n",
+                "#endif\n",
+            )
+            .to_string(),
+        ),
+    };
+
     let transform = Transform {
         edits: vec![
             new_fragment_header,
@@ -671,6 +724,7 @@ mt_install_driver_specs (void)
             resolve_capture,
             install_function,
             call_site,
+            finalize_reset,
         ],
         log: vec![
             LogEntry::new(
@@ -729,6 +783,11 @@ mt_install_driver_specs (void)
                 Some("driver::set_up_specs"),
                 "Install the selection's specs before validating \
                  switches.",
+            ),
+            LogEntry::new(
+                "gcc/gcc.cc",
+                Some("driver::finalize"),
+                "Clear the resolved capture with the selection.",
             ),
         ],
     };

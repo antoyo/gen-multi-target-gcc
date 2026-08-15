@@ -263,6 +263,38 @@ recording::context::get_target_triple () const
         ),
     };
 
+    let playback_driver = Edit::Anchored {
+        file: "gcc/jit/jit-playback.cc".into(),
+        anchor: Anchor::once(
+            "p11c1-playback-driver",
+            concat!(
+                "  ADD_ARG (gcc_driver_name);\n",
+                "\n",
+                "  add_multilib_driver_arguments (&argvec);\n",
+            ),
+        ),
+        operation: Operation::Replace(
+            r##"  ADD_ARG (gcc_driver_name);
+
+  /* The context's selected target reaches the driver the way any
+     user's selection reaches it: --target= picks the cross tools
+     and the spec set.  The configured target's multilib default
+     arguments describe the configured target's multilib peers; a
+     selected secondary must not inherit them.  */
+  const char *mt_triple = m_recording_ctxt->get_target_triple ();
+  bool mt_selected_secondary
+    = (mt_triple != NULL
+       && strcmp (mt_triple,
+		  target_backend_registry[0]->triple) != 0);
+  if (mt_selected_secondary)
+    argvec.safe_push (concat ("--target=", mt_triple, NULL));
+  else
+    add_multilib_driver_arguments (&argvec);
+"##
+            .to_string(),
+        ),
+    };
+
     let link_objects = Edit::Anchored {
         file: "gcc/jit/Make-lang.in".into(),
         anchor: Anchor::once(
@@ -499,6 +531,16 @@ gcc_jit_context_set_target (gcc_jit_context *ctxt, const char *triple)
                  may select distinct\n",
                 "   targets.\n",
                 "\n",
+                "   Producing an object file or a library runs the \
+                 GCC driver over\n",
+                "   the emitted assembly, and the selection reaches \
+                 it as\n",
+                "   ``--target=``: the selected target's cross \
+                 assembler must be\n",
+                "   discoverable the way the driver's ``--target=`` \
+                 finds its\n",
+                "   tools.\n",
+                "\n",
                 "   This entrypoint was added in \
                  :ref:`LIBGCCJIT_ABI_39`; you can test\n",
                 "   for its presence using\n",
@@ -523,6 +565,7 @@ gcc_jit_context_set_target (gcc_jit_context *ctxt, const char *triple)
             playback_include,
             playback_select,
             playback_defaults_guard,
+            playback_driver,
             link_objects,
             entry_point_include,
             entry_point,
@@ -578,6 +621,13 @@ gcc_jit_context_set_target (gcc_jit_context *ctxt, const char *triple)
                  selected secondary.",
             ),
             LogEntry::new(
+                "gcc/jit/jit-playback.cc",
+                Some("playback::context::invoke_driver"),
+                "Pass --target= for a selected secondary and keep \
+                 the configured target's multilib default arguments \
+                 away from it.",
+            ),
+            LogEntry::new(
                 "gcc/jit/Make-lang.in",
                 Some("mt_jit_backend_objects"),
                 "New; link the registry, descriptors and driver \
@@ -625,6 +675,17 @@ gcc_jit_context_set_target (gcc_jit_context *ctxt, const char *triple)
              activation rides the switching machinery the \
              activation phase built — first activation caches the \
              target's globals, re-activation restores them.",
+            "Compiling to an object file, a library or an \
+             executable runs the gcc driver over the emitted \
+             assembly, and the selection reaches that invocation \
+             the same way: a selected secondary joins the driver's \
+             argv as --target=, engaging the driver's own dispatch \
+             — the captured spec set and the cross tool search. The \
+             configured target's multilib default arguments, which \
+             describe the configured target's multilib peers \
+             (x86-64's -m64) and which another target's option \
+             tables reject outright, stay with the configured \
+             target.",
         ]
         .into_iter()
         .map(|paragraph| paragraph.to_string())
@@ -1218,6 +1279,15 @@ fn jit_tests_commit() -> CommitPlan {
         )
         .to_string(),
     };
+    let object_file_test = Edit::NewFile {
+        path: "gcc/testsuite/jit.dg/test-multi-target-object-file.c"
+            .into(),
+        contents: include_str!(
+            "../../templates/gcc/testsuite/\
+             test-multi-target-object-file.c"
+        )
+        .to_string(),
+    };
 
     let exp_pthread = Edit::Anchored {
         file: "gcc/testsuite/jit.dg/jit.exp".into(),
@@ -1312,7 +1382,8 @@ fn jit_tests_commit() -> CommitPlan {
     let transform = Transform {
         edits: vec![exp_environment, exp_reproducers, exp_pthread,
                     two_contexts_test, longdouble_test,
-                    reuse_context_test, threads_test, error_test],
+                    reuse_context_test, threads_test,
+                    object_file_test, error_test],
         log: vec![
             LogEntry::new(
                 "gcc/testsuite/jit.dg/jit.exp",
@@ -1341,6 +1412,12 @@ fn jit_tests_commit() -> CommitPlan {
             LogEntry::new(
                 "gcc/testsuite/jit.dg/\
                  test-multi-target-threads.c",
+                None,
+                "New test.",
+            ),
+            LogEntry::new(
+                "gcc/testsuite/jit.dg/\
+                 test-multi-target-object-file.c",
                 None,
                 "New test.",
             ),
@@ -1391,7 +1468,16 @@ fn jit_tests_commit() -> CommitPlan {
              across its iterations. Its workers never touch the \
              dejagnu harness, which is not thread-safe; they \
              record their results and the main thread reports \
-             after joining. The error test checks the \
+             after joining. The object-file test drives the driver \
+             leg: producing an object file runs the gcc driver over \
+             the emitted assembly, which under a selection must \
+             find the cross assembler rather than replay the \
+             configured target's default arguments — the test \
+             plants a fake prefixed assembler on PATH, so it never \
+             depends on installed cross tools, and brackets the \
+             secondary compilation with default-target ones, \
+             catching a selection that leaks across the embedded \
+             driver's runs. The error test checks the \
              unknown-triple rejection, which behaves identically \
              under any build: a single-target compiler accepts \
              exactly its own triple.",
